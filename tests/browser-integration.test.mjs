@@ -105,6 +105,31 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
     });
   });
 
+  it('probe.mjs APCA matches the APCA 0.98G-4g reference (#888 on #fff ≈ 63.1)', async () => {
+    await withTempDir(async (dir) => {
+      const siteDir = join(dir, 'site');
+      const outDir = join(dir, 'out');
+      await (await import('node:fs/promises')).mkdir(siteDir, { recursive: true });
+      await writeFile(join(siteDir, 'index.html'), `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;background:#ffffff;color:#888888;font:16px system-ui">
+  <main><p style="margin:24px">APCA reference sample</p></main>
+</body>
+</html>`);
+      const res = spawnSync(
+        process.execPath,
+        [PROBE, siteDir, '--out', outDir, '--executable', EXECUTABLE],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const telemetry = JSON.parse(await readFile(join(outDir, 'telemetry.json'), 'utf8'));
+      const sample = telemetry.apca && telemetry.apca.samples && telemetry.apca.samples[0];
+      assert.ok(sample, 'expected an APCA sample for the reference text');
+      assert.ok(Math.abs(sample.lc - 63.1) < 0.3, `expected APCA Lc ≈ 63.1 for #888 on #fff, got ${sample.lc}`);
+    });
+  });
+
   it('probe.mjs measureInteractionPaint skips destructive first button', async () => {
     await withTempDir(async (dir) => {
       const siteDir = join(dir, 'site');

@@ -601,25 +601,27 @@ function collectApca() {
     const mainTRC = 2.4, Rco = 0.2126729, Gco = 0.7151522, Bco = 0.0721750;
     const normBG = 0.56, normTXT = 0.57, revBG = 0.65, revTXT = 0.62;
     const blkThrs = 0.022, blkClmp = 1.414, loClip = 0.1, deltaYmin = 0.0005;
-    const scaleBoW = 1.14, scaleWoB = 1.14;
+    const scaleBoW = 1.14, scaleWoB = 1.14, loBoWoffset = 0.027, loWoBoffset = 0.027;
     const lum = (rgb) => {
-      const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, mainTRC); };
+      // APCA 使用纯 2.4 幂律（无 WCAG 的线性小段与 +0.055 偏移）
+      const f = (v) => Math.pow(v / 255, mainTRC);
       return Rco * f(rgb[0]) + Gco * f(rgb[1]) + Bco * f(rgb[2]);
     };
     let Ytxt = lum(txtRGB), Ybg = lum(bgRGB);
-    if (Ytxt < blkThrs) Ytxt = blkThrs - Math.pow(blkThrs - Ytxt, blkClmp);
-    if (Ybg < blkThrs) Ybg = blkThrs - Math.pow(blkThrs - Ybg, blkClmp);
+    // APCA 软黑钳位：Y + (blkThrs - Y)^blkClmp（不是 blkThrs - pow）
+    if (Ytxt < blkThrs) Ytxt = Ytxt + Math.pow(blkThrs - Ytxt, blkClmp);
+    if (Ybg < blkThrs) Ybg = Ybg + Math.pow(blkThrs - Ybg, blkClmp);
     const d = Ybg - Ytxt;
     if (Math.abs(d) < deltaYmin) return 0;
     let out;
     if (d > 0) {
       out = (Math.pow(Ybg, normBG) - Math.pow(Ytxt, normTXT)) * scaleBoW;
       if (out < loClip) return 0;
-      out -= loClip;
+      out -= loBoWoffset;
     } else {
       out = (Math.pow(Ybg, revBG) - Math.pow(Ytxt, revTXT)) * scaleWoB;
       if (out > -loClip) return 0;
-      out += loClip;
+      out += loWoBoffset;
     }
     return +(out * 100).toFixed(1);
   }
