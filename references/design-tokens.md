@@ -352,3 +352,99 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 }
 .score-mask.is-revealed { filter: none; }
 ```
+
+---
+
+## 10. `oklch()` 感知均匀色板（v2.0 现代原生 CSS）
+
+> 弱审美模型调 HEX/HSL 时亮度会剧烈跳动。用 `oklch(L C H)` 锁定明度 `L` 与低彩度 `C`，只换色相 `H`，视觉重量恒定。
+
+```css
+:root {
+  /* 浅色：固定 L≈0.98、C≈0.005，换 H 即换品牌色相而不破坏明度层次 */
+  --bg-canvas:  oklch(0.98 0.005 250);
+  --bg-surface: oklch(1.00 0 0);
+  --bg-elevated:oklch(1.00 0 0);
+  --text-primary: oklch(0.21 0.01 250);
+  --text-secondary: oklch(0.55 0.01 250);
+
+  /* 品牌色：只改 H（如 250=蓝 / 145=绿 / 25=橙），L/C 保持 */
+  --brand: oklch(0.62 0.19 250);
+  --brand-hover: oklch(0.55 0.19 250);
+
+  /* 深色 cs2-schedule 专用：L 阶梯 0.16→0.22→0.28，C 极低防眩光 */
+  --dark-canvas:  oklch(0.16 0.008 260);
+  --dark-surface: oklch(0.22 0.008 260);
+  --dark-elevated:oklch(0.28 0.008 260);
+  --dark-text:    oklch(0.96 0.005 260); /* ≈#f4f4f5 柔白，防 Halation */
+}
+```
+
+**规则**：品牌色相 `H` 可自由替换，但 `L`/`C` 不动；深色下强调色彩度 `C` 再降 20% 以防过曝。
+
+---
+
+## 11. 原生 `popover` + `@starting-style` 替代 `<select>`（零 JS）
+
+```html
+<!-- 触发按钮 -->
+<button popovertarget="filterMenu" class="filter-pill">筛选 ▾</button>
+<!-- 原生浮层：Top Layer，永不被 z-index 遮挡，点击外部自动关闭 -->
+<div id="filterMenu" popover="auto" class="filter-pop">
+  <button class="filter-opt">全部</button>
+  <button class="filter-opt">进行中</button>
+  <button class="filter-opt">已结束</button>
+</div>
+```
+
+```css
+.filter-pop {
+  margin: 0; padding: var(--sp-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-card);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-e2);
+  inset: auto auto auto var(--sp-4); /* 定位锚点，可配合 anchor() */
+  opacity: 0; transform: scale(0.96) translateY(-4px);
+  transition:
+    opacity var(--dur-base) var(--ease-spring),
+    transform var(--dur-base) var(--ease-spring),
+    display var(--dur-base) allow-discrete,
+    overlay var(--dur-base) allow-discrete;
+}
+.filter-pop[popover] { opacity: 1; transform: scale(1) translateY(0); }
+@starting-style {
+  .filter-pop[popover] { opacity: 0; transform: scale(0.96) translateY(-4px); }
+}
+.filter-opt {
+  display: block; width: 100%; min-height: 44px; /* H01 热区 */
+  padding: var(--sp-2) var(--sp-3);
+  border: 0; background: transparent; color: var(--text-primary);
+  text-align: left; border-radius: var(--r-media);
+}
+@media (hover: hover) and (pointer: fine) {
+  .filter-opt:hover { background: var(--bg-canvas); }
+}
+.filter-opt:active { transform: scale(0.98); }
+```
+
+> 优势：无 `<select>` 双箭头、无 JS 弹窗逻辑、Top Layer 自动置顶、点击外部自动关闭、进出场动画纯 CSS。
+
+---
+
+## 12. 高性能列表与防横向跳动（v2.0）
+
+```css
+/* 万级列表（如 20,540 条番剧）：浏览器自动跳过视口外卡片布局与绘制 */
+.list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 104px;
+}
+
+/* 滚动条常驻槽位：筛选后列表变短也不产生 8px 横向跳动（零 CLS） */
+html { scrollbar-gutter: stable; }
+
+/* 配合长列表回顶与吸顶栏（见 8b）使用 */
+```
+
+> `content-visibility: auto` 是零 JS 的"准虚拟滚动"；`contain-intrinsic-size` 必须与卡片实际高度接近，否则滚动条会跳动。

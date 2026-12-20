@@ -1,7 +1,7 @@
 {
   "name": "ui-commercial-critic",
-  "version": "1.0.0",
-  "description": "商业级前端视觉与交互自主复查系统：Playwright 无头实证探针 + 渐进式加载 SKILL 评审引擎。",
+  "version": "2.0.0",
+  "description": "商业级前端视觉与交互自主复查系统 v2：SoM 视觉锚定 + Axe/APCA 感知对比度 + 深度几何探针 + 确定性验收闭环。",
   "type": "module",
   "private": true,
   "bin": {
@@ -9,12 +9,17 @@
   },
   "scripts": {
     "probe": "node bin/probe.mjs",
+    "baseline": "node bin/probe.mjs --save-baseline",
+    "verify": "node bin/probe.mjs --verify",
     "check": "node --check bin/probe.mjs"
   },
   "keywords": [
     "ui-audit",
     "ux-critic",
     "playwright",
+    "axe-core",
+    "apca",
+    "set-of-mark",
     "telemetry",
     "agent-skill"
   ],
@@ -23,6 +28,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@axe-core/playwright": "^4.10.0",
     "playwright": "^1.50.0"
   }
 }

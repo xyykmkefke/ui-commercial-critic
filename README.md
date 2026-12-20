@@ -18,7 +18,7 @@
 ## 快速开始
 
 ```bash
-# 1. 安装依赖（唯一核心依赖：playwright）
+# 1. 安装依赖（playwright + @axe-core/playwright）
 npm install
 
 # 2. 首次使用需安装 Chromium 浏览器内核（若系统尚未安装）
@@ -30,17 +30,18 @@ node bin/probe.mjs http://localhost:4173/#/live
 node bin/probe.mjs file:///path/to/index.html
 ```
 
-运行后默认在 `./.ui-audit/` 生成 **9 张截图 + 1 份结构化数据**：
+运行后默认在 `./.ui-audit/` 生成 **10 张截图 + 1 份结构化数据**（v2.0 新增 SoM 角标图）：
 
 | 文件 | 说明 |
 | --- | --- |
 | `01-cold-start.png` | `domcontentloaded` 瞬间首帧，专抓 Svelte 5 + Dexie / IndexedDB 异步水合的冷启动空状态闪烁 |
 | `02-mobile-390.png` / `-full.png` | 390×844 主流移动端（DPR=2）首屏 / 完整页 |
+| `02b-mobile-som.png` | **Set-of-Mark 数字角标锚定图**：可交互元素带 `[1][2][3]` 徽章，缺陷引用 `[SoM #N]` |
 | `03-narrow-320.png` / `-full.png` | 320×568 极端窄屏首屏 / 完整页 |
 | `04-desktop-1440.png` / `-full.png` | 1440×900 桌面端首屏 / 完整页 |
 | `05-stress-overflow-fallback.png` | 内存注入 45 字超长中英混合标题 + 失效图片，验证截断与无图降级 |
 | `06-stress-empty.png` | 内存清空主列表，验证空状态兜底 |
-| `telemetry.json` | **Agent 唯一可信数据源**：CLS、Long Tasks、触控热区、横向溢出、顶部控制区占比、原生控件残留、字号梯度、安全区/键盘/手势适配、压测结果、自动红线判定 |
+| `telemetry.json` | **Agent 唯一可信数据源**：CLS/Long Tasks/TBT/交互帧延迟、触控热区、横向溢出、顶部控制区占比、原生控件、字号梯度、安全区/键盘/手势、alpha 合成对比度、SoM 角标映射、Axe WCAG 2.2 AA 违规、APCA $L^c$、物理遮挡、文本硬裁剪、对齐熵、压测结果、自动红线判定 |
 
 控制台会打印精简摘要，例如：
 
@@ -63,8 +64,22 @@ CLS         : 0  ✓ 正常
   -o, --out <dir>          输出目录（默认 ./.ui-audit）
   -t, --timeout <ms>       导航超时（默认 30000）
   -e, --executable <path>  自定义 Chromium 可执行文件
+  --save-baseline          重构前保存基准到 .ui-audit/baseline/
+  --verify                 重构后验收：生成 delta.json + verify-comparison.png
   -h, --help               帮助
   -v, --version            版本
+```
+
+**v2.0 验收闭环**：
+
+```bash
+# 重构前：保存基准
+node bin/probe.mjs <URL> --save-baseline
+
+# ……AI 按 SKILL.md 完成重构……
+
+# 重构后：确定性验收（输出 delta.json 与左右对比图）
+node bin/probe.mjs <URL> --verify
 ```
 
 > 所有测量均为**只读观测**；压测仅在浏览器内存中临时注入异常态并立即还原，**绝不修改任何项目源码**。
@@ -189,7 +204,7 @@ node bin/probe.mjs http://localhost:4173/#/live
 
 ```text
 ui-commercial-critic/
-├── package.json                  # ESM 包配置，仅 playwright 依赖 + ui-probe CLI
+├── package.json                  # ESM 包配置，playwright + @axe-core/playwright + ui-probe CLI
 ├── README.md                     # 本文件
 ├── SKILL.md                      # 核心自主复查与架构级重构引擎（渐进式加载）
 ├── bin/
