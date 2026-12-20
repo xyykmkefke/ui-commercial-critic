@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { exploreStates } from '../bin/crawler.mjs';
 
@@ -127,6 +127,50 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       const sample = telemetry.apca && telemetry.apca.samples && telemetry.apca.samples[0];
       assert.ok(sample, 'expected an APCA sample for the reference text');
       assert.ok(Math.abs(sample.lc - 63.1) < 0.3, `expected APCA Lc ≈ 63.1 for #888 on #fff, got ${sample.lc}`);
+    });
+  });
+
+  it('probe.mjs --verify loads the new app shell instead of replaying baseline HTML/CSS/JS from HAR', async () => {
+    await withTempDir(async (dir) => {
+      const siteDir = join(dir, 'site');
+      const outDir = join(dir, 'out');
+      await (await import('node:fs/promises')).mkdir(siteDir, { recursive: true });
+      const page = (bg, label) => `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0;background:${bg};color:#111;font:16px system-ui}article{padding:24px}button{min-height:44px;min-width:44px}</style></head>
+<body><main><article class="card">${label}</article><button type="button">查看</button></main></body>
+</html>`;
+      await writeFile(join(siteDir, 'index.html'), page('#ffffff', '旧页面'));
+      const server = createServer(async (req, res) => {
+        try {
+          const body = await readFile(join(siteDir, 'index.html'));
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(body);
+        } catch (_) { res.writeHead(404); res.end('not found'); }
+      });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      const url = `http://127.0.0.1:${server.address().port}/index.html`;
+      // 注意：服务器在本进程内，不能用 spawnSync（会阻塞事件循环导致请求得不到响应），
+      // 用异步 spawn 让服务器能同时处理 probe 的请求。
+      const runProbe = (args) => new Promise((resolveRun) => {
+        const child = spawn(process.execPath, [PROBE, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '', err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('close', (code) => resolveRun({ status: code, stdout: out, stderr: err }));
+      });
+      try {
+        let res = await runProbe([url, '--save-baseline', '--out', outDir, '--executable', EXECUTABLE]);
+        assert.equal(res.status, 0, res.stderr || res.stdout);
+        await writeFile(join(siteDir, 'index.html'), page('#101820', '重构后的新页面'));
+        res = await runProbe([url, '--verify', '--out', outDir, '--executable', EXECUTABLE]);
+        assert.equal(res.status, 0, res.stderr || res.stdout);
+        const delta = JSON.parse(await readFile(join(outDir, 'delta.json'), 'utf8'));
+        assert.ok(delta.pixelDiffPercent > 0, `verify must reflect the new page, got pixelDiffPercent=${delta.pixelDiffPercent}`);
+      } finally {
+        await new Promise((r) => server.close(r));
+      }
     });
   });
 

@@ -1478,7 +1478,13 @@ async function main() {
               await mkdir(dirname(harPath), { recursive: true });
               await page.routeFromHAR(harPath, { update: true, notFound: 'fallback' });
             } else if (opts.verify) {
-              try { await stat(harPath); await page.routeFromHAR(harPath, { notFound: 'fallback' }); } catch (_) { /* 无 HAR 跳过 */ }
+              try {
+                await stat(harPath);
+                await page.routeFromHAR(harPath, { notFound: 'fallback' });
+                // HAR 回放只用于数据/字体/图片等外部依赖：文档、CSS、JS 必须走真实网络。
+                // 否则固定端口下 HAR 会用基线旧页面覆盖重构后的新页面，--verify 得到零差异。
+                await page.route(/\.(?:html?|css|m?js)(?:\?|$)/i, (route) => route.continue());
+              } catch (_) { /* 无 HAR 跳过 */ }
             }
           } catch (_) { /* HAR 不可用时不影响主流程 */ }
         }
