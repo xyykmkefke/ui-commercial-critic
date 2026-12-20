@@ -77,7 +77,7 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | # | 检查 | 读取字段 |
 | --- | --- | --- |
 | 1 | 报告符合 `audit-report.schema.json` | `audit-report.json` |
-| 2 | 残余 `P0 === 0` 且 `P1 === 0` | `findings[].severity` |
+| 2 | 残余 `P0 === 0` 且 `P1 === 0`；telemetry 自动判定均被 finding 或 waiver 覆盖 | `findings[].severity` / `waivers[]` |
 | 3 | 硬功能契约零丢失（`missingHooks === 0`） | `static-audit.json` |
 | 4 | 全视口零横向溢出 | `gateMetrics.hasHorizontalOverflow` |
 | 5 | 零元素物理遮挡 | `gateMetrics.occludedTargets` |
@@ -92,7 +92,9 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | 3 | 内联文本链接尺寸 | `gateMetrics.inlineLinkSmall` |
 | 4 | 实验室 TBT ≤ 150ms | `gateMetrics.tbtMs` |
 
-参考信息（不阻断）：`offlineResilient`、`gestaltProximityRatio`、`cls`、`cheatRisk`、`imeRisky`、`pixelDiffPercent`、`storageKeysIntact`。
+参考信息（不阻断）：`offlineResilient`、`gestaltProximityRatio`、`cls`、`cheatRisk`、`imeRisky`、`pixelDiffPercent`、`storageKeysIntact`、`dataState`。
+
+> **Waiver（豁免）**：对有仓库依据的既定取舍（如 AGENTS.md 设计决策、WCAG 已达标但 APCA 更严的提示），在 `audit-report.json` 写 `waivers: [{ axiomId, selector?, reason, evidence }]` 即可放行对应自动判定；横向溢出/遮挡/硬契约/热区/JS 报错等硬阻断不可豁免。
 
 ## 完整工作流（AI 驱动闭环）
 

@@ -20,7 +20,9 @@
           "type": "string",
           "enum": ["架构级推翻重做", "局部外科精修"]
         },
-        "round": { "type": "integer", "minimum": 1 }
+        "round": { "type": "integer", "minimum": 1 },
+        "agent": { "type": "string" },
+        "model": { "type": "string" }
       }
     },
     "findings": {
@@ -58,6 +60,20 @@
         "properties": {
           "oldId": { "type": "string" },
           "newSelector": { "type": "string" }
+        }
+      }
+    },
+    "waivers": {
+      "description": "显式豁免：对「有仓库依据的既定取舍」（如既有设计决策、豁免登记、WCAG 已达标但 APCA 更严的提示）记录理由与证据，gatekeeper 据此放行对应 P0/P1 自动判定，避免模型被迫改严重级别或删除缺陷。",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["axiomId", "reason"],
+        "properties": {
+          "axiomId": { "type": "string", "minLength": 1 },
+          "selector": { "type": "string" },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidence": { "type": "string" }
         }
       }
     }

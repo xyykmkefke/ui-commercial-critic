@@ -199,6 +199,7 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
   - `axe` / `apca` / `deep`（遮挡、文本硬裁剪）/ `crawl`（状态漫游、Escape、滚动恢复）
   - `stress`：`zoom150`、2000 条克隆 `tbtDeltaMs`、空状态
   - `somMap` 与 `02b-mobile-som.png`（缺陷引用 `[SoM #N]`）
+  - `dataState`：`content` / `empty` / `loading` / `unknown` —— 若为 `empty`/`loading`，控制区占比、卡片接近性等指标不代表真实内容页，须在结论中注明数据态，必要时改用有数据的视口或先确认数据时效。
 - **严禁编造数字**。所有数字必须可在 `telemetry.json` / `static-audit.json` 中检索到。
 
 **探针反模式（禁止执行，见 `project-profiles.md` 末节）**：
@@ -243,6 +244,24 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
    - 连续 3 轮仍失败 → 停止并如实上报残余失败项，禁止无限循环。
    - **反作弊纪律**：不得为过考而用 `display:none` 隐藏交互控件、堆砌 `!important`、或删除业务字段；`static-audit.json` 的 `antiCheat.cheatRisk` 会记录此类行为。
 6. **验收凭证**：`delta.json` + `verify-side-by-side.png` + `gatekeeper` 输出 `GATEKEEPER: PASSED`。
+
+---
+
+## E. 豁免（Waiver）与能力自适应（不约束强模型）
+
+**协议是下限，不是上限**：以上流程保证结论可验证、可复现；能力更强的 Agent 可以加测自定义指标、跨步骤推理、重构更彻底——只要结论与证据落在 `telemetry.json` / `static-audit.json` / `audit-report.json` 中即可，不要求逐字套模板。
+
+**Waiver 机制**：当某条自动判定或缺陷属于「有仓库依据的既定取舍」（如仓库 `AGENTS.md` 的设计决策、已登记的硬底线豁免、WCAG AA 已通过但 APCA 阈值更严的提示），**不要**通过改严重级别或删掉缺陷来过关；在 `audit-report.json` 中显式记录：
+
+```json
+"waivers": [
+  { "axiomId": "E01-APCA", "selector": ".site-nav button", "reason": "仓库设计守则要求 WCAG 4.5:1 已达标，提亮 --muted 会压平暗色层级", "evidence": "axe.violationCount=0; contrast.belowAA=0" }
+]
+```
+
+- `gatekeeper` 会把被 waiver 覆盖的 P0/P1 自动判定视为「已处理」，但仍要求 `reason` 非空。
+- **反滥用**：waiver 只对有争议的感知/取舍类项生效；横向溢出、物理遮挡、硬契约丢失、热区不达标、JS 运行时报错等硬阻断**不可被 waiver 绕过**。
+- 弱模型若只能完成有限步骤：优先保证 ① 跑 baseline ② 写合规 `audit-report.json`（SoM/公理/证据）③ 跑 `gatekeeper`，不得编造或跳过取证。
 
 ---
 

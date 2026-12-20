@@ -156,9 +156,33 @@ async function main() {
   else schemaErrors = validateSchema(schema, report);
 
   const findings = report && Array.isArray(report.findings) ? report.findings : [];
-  const p0 = findings.filter((f) => f.severity === 'P0').length;
-  const p1 = findings.filter((f) => f.severity === 'P1').length;
+  const waivers = report && Array.isArray(report.waivers) ? report.waivers : [];
   const missingHooks = staticAudit && Array.isArray(staticAudit.missingHooks) ? staticAudit.missingHooks : null;
+
+  // waiver 机制：允许强模型对「有仓库依据的既定取舍」显式豁免，而不是被迫改严重级别或删缺陷。
+  const sevRank = { P0: 3, P1: 2, P2: 1 };
+  const tokens = (s) => String(s || '').split(/[\/,，\s]+/).map((x) => x.trim()).filter(Boolean);
+  const axiomMatches = (a, b) => {
+    const ta = tokens(a), tb = tokens(b);
+    return ta.some((x) => tb.some((y) => x === y || x.includes(y) || y.includes(x)));
+  };
+  const isWaived = (f) => waivers.some((w) =>
+    axiomMatches(f.axiomId, w.axiomId)
+    && (!w.selector || !f.selector || w.selector === f.selector)
+    && String(w.reason || '').trim().length > 0
+  );
+  const residual = findings.filter((f) => (f.severity === 'P0' || f.severity === 'P1') && !isWaived(f));
+  const p0 = residual.filter((f) => f.severity === 'P0').length;
+  const p1 = residual.filter((f) => f.severity === 'P1').length;
+
+  // telemetry 自动判定（P0/P1）必须被「同等级以上 finding」或「waiver」覆盖，防止靠降级/遗漏过关
+  const verdicts = telemetry && Array.isArray(telemetry.verdicts) ? telemetry.verdicts : [];
+  const autoBlocking = verdicts.filter((v) => v.level === 'P0' || v.level === 'P1');
+  const unaddressed = autoBlocking.filter((v) => {
+    const byFinding = findings.some((f) => axiomMatches(v.code, f.axiomId) && (sevRank[f.severity] || 0) >= (sevRank[v.level] || 0));
+    const byWaiver = waivers.some((w) => axiomMatches(v.code, w.axiomId) && String(w.reason || '').trim().length > 0);
+    return !byFinding && !byWaiver;
+  });
 
   // ---- 6 项硬阻断 ----
   const hard = [
@@ -168,9 +192,11 @@ async function main() {
       detail: schemaErrors.length === 0 ? 'OK' : schemaErrors.slice(0, 3).join('; '),
     },
     {
-      name: '残余 P0 === 0 且 P1 === 0',
-      pass: report !== null && p0 === 0 && p1 === 0,
-      detail: report ? `P0=${p0}, P1=${p1}` : '无报告',
+      name: '残余 P0 === 0 且 P1 === 0（waiver 显式记录）',
+      pass: report !== null && p0 === 0 && p1 === 0 && unaddressed.length === 0,
+      detail: report
+        ? `P0=${p0}, P1=${p1}, waivers=${waivers.length}` + (unaddressed.length ? `, 未处理自动判定=${unaddressed.map((v) => `${v.level}:${v.code}`).join(',')}` : '')
+        : '无报告',
     },
     {
       name: '硬功能契约零丢失 (missingHooks === 0)',
@@ -225,6 +251,12 @@ async function main() {
     process.stdout.write(`  cheatRisk=${staticAudit.antiCheat.cheatRisk}  imeRisky=${staticAudit.antiCheat.ime ? staticAudit.antiCheat.ime.risky : 'n/a'}\n`);
   }
   if (delta) process.stdout.write(`  pixelDiffPercent=${delta.pixelDiffPercent}  storageKeysIntact=${delta.storageKeysIntact}\n`);
+  if (waivers.length > 0) {
+    process.stdout.write(`  waivers=${waivers.length}: ${waivers.map((w) => `${w.axiomId}(${String(w.reason || '').slice(0, 24)}…)`).join('; ')}\n`);
+  }
+  if (unaddressed.length > 0) {
+    process.stdout.write(`  未处理自动判定=${unaddressed.map((v) => `${v.level}:${v.code}`).join(', ')}\n`);
+  }
 
   const failed = hard.filter((c) => !c.pass);
   process.stdout.write('\n');

@@ -1008,6 +1008,26 @@ async function collectStorageKeys() {
   return { localStorageKeys: ls, indexedDB: dbs };
 }
 
+/** 页面数据态识别：content / empty / loading / unknown。
+ *  空态或加载态下测得的控制区占比、卡片接近性等指标不代表真实内容页，
+ *  记录此字段避免审计结论误读（不阻断，只提示）。 */
+function detectDataState() {
+  const text = (document.body.innerText || '').trim();
+  const emptyHint = /暂无|没有|无数据|空空|empty|no\s+data|nothing here|还没有/i.test(text);
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+  };
+  const skeleton = Array.from(document.querySelectorAll('[class*="skeleton"], [class*="boot-loading"], [class*="loading"], [aria-busy="true"]')).filter(isVisible).length;
+  const items = Array.from(document.querySelectorAll('main article, main li, [class*="match-row"], [class*="event-card"], [class*="team-card"], [class*="memo-card"], [class*="media-card"], [class*="list-card"], [class*="card"]')).filter(isVisible).length;
+  let state = 'content';
+  if (items === 0 && skeleton > 0) state = 'loading';
+  else if (items === 0 && emptyHint) state = 'empty';
+  else if (items === 0) state = 'unknown';
+  return { state, itemCount: items, skeletonCount: skeleton, emptyHint };
+}
+
 /* ------------------------------------------------------------------ */
 /* 内存压测：超长文本 / 无图降级 / 空状态（不改源码，测完还原）            */
 /* ------------------------------------------------------------------ */
@@ -1422,7 +1442,7 @@ async function main() {
         perf.interactionPaintMs = await measureInteractionPaint(page);
 
         // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
-        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null;
+        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null;
         if (vp.key === '02-mobile-390') {
           const som = await page.evaluate(buildSoM);
           await page.screenshot({ path: join(outDir, '02b-mobile-som.png') });
@@ -1436,6 +1456,7 @@ async function main() {
           pipeline = await page.evaluate(collectPipelineAudit);
           ergonomics = await page.evaluate(collectOpticalAndErgonomics);
           storageKeys = await page.evaluate(collectStorageKeys);
+          dataState = await page.evaluate(detectDataState);
           // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
           try {
             crawl = await exploreStates(page, { outDir, target, maxClicks: 6 });
@@ -1449,7 +1470,7 @@ async function main() {
             await page.waitForTimeout(300);
           } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState };
 
         // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
@@ -1558,6 +1579,7 @@ async function main() {
     pipeline: primary.pipeline || null,
     ergonomics: primary.ergonomics || null,
     storageKeys: primary.storageKeys || null,
+    dataState: primary.dataState || null,
     crawl: primary.crawl || null,
     offline: offline || null,
     gateMetrics,
@@ -1707,7 +1729,7 @@ function printSummary(t) {
 ║  ui-probe 实测摘要  (${t.meta.generatedAt.slice(0, 19).replace('T', ' ')})
 ╚══════════════════════════════════════════════════════════╝
 目标        : ${t.meta.target}
-截图        : ${t.meta.screenshots.length} 张
+截图        : ${t.meta.screenshots.length} 张${t.dataState ? '   数据态: ' + t.dataState.state + ' (items=' + t.dataState.itemCount + ')' : ''}
 CLS         : ${r.cls ? r.cls.value + (r.cls.abnormal ? '  ⚠ 异常(>0.05)' : '  ✓ 正常') : 'N/A'}
 Long Tasks  : ${r.longTasks ? r.longTasks.count + ' 个, 最长 ' + r.longTasks.max + 'ms' : 'N/A'}
 触控热区    : ${g.touchTargets ? g.touchTargets.under44 + '/' + g.touchTargets.total + ' 不达标(<44px)' : 'N/A'}
