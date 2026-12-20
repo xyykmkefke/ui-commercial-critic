@@ -150,7 +150,8 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
         } catch (_) { res.writeHead(404); res.end('not found'); }
       });
       await new Promise((r) => server.listen(0, '127.0.0.1', r));
-      const url = `http://127.0.0.1:${server.address().port}/index.html`;
+      // 用根路径 /（无扩展名）复现真实部署：文档请求路径是 / 而不是 /index.html
+      const url = `http://127.0.0.1:${server.address().port}/`;
       // 注意：服务器在本进程内，不能用 spawnSync（会阻塞事件循环导致请求得不到响应），
       // 用异步 spawn 让服务器能同时处理 probe 的请求。
       const runProbe = (args) => new Promise((resolveRun) => {
