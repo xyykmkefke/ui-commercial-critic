@@ -158,6 +158,26 @@ function extractContract(texts) {
 
 /* ---------------------------- CSS 扫描 ---------------------------- */
 
+/**
+ * 判断一条 CSS 选择器（可含逗号列表）是否真正指向可交互控件。
+ * 只看最右侧目标复合选择器，避免 `.filter-toggle` / `.site-header .eyebrow` /
+ * `.filter-shell` / `.filter-block > summary::-webkit-details-marker` 这类容器或非交互元素
+ * 被误判为「用 display:none 隐藏交互控件」（cs2-schedule / cyber-egg-memo 实测误报）。
+ */
+function selectorTargetsInteractive(selectorList) {
+  return String(selectorList || '').split(',').some((raw) => {
+    const sel = raw.trim().toLowerCase().replace(/::[a-z-]+(\([^)]*\))?/g, '');
+    if (!sel) return false;
+    const parts = sel.split(/\s*[>+~]\s*|\s+/).filter(Boolean);
+    const target = parts[parts.length - 1] || '';
+    if (!target) return false;
+    if (/^(button|input|select|textarea|a)(?![\w-])/.test(target)) return true;
+    if (/\[role\s*=/.test(target)) return true;
+    if (/\.(btn|button|pill|chip)(?![\w-])/.test(target)) return true;
+    return false;
+  });
+}
+
 function scanCss(cssTexts) {
   const hardcodedSamples = [];
   const transitionSamples = [];
@@ -219,8 +239,7 @@ function scanCss(cssTexts) {
     // 反作弊：用 display:none 隐藏交互控件（严格词边界，避免误伤 .meta/.area/.media/.cta）
     const hideRe = /([^{}]+)\{[^{}]*display\s*:\s*none[^{}]*\}/g;
     while ((m = hideRe.exec(clean))) {
-      const sel = m[1].toLowerCase();
-      if (/(\bbutton\b|\binput\b|\bselect\b|\btextarea\b|\[role|\.btn\b|\.filter\b|\.pill\b|\bnav\b|\bheader\b|(^|[\s,>+~])a([\s,>+~:.#[]|$))/.test(sel)) hiddenInteractiveRules++;
+      if (selectorTargetsInteractive(m[1])) hiddenInteractiveRules++;
     }
   }
 
@@ -236,10 +255,17 @@ function scanCss(cssTexts) {
 
 /* ---------------------------- Svelte 5 语法检查 ---------------------------- */
 
-function scanSvelte(texts) {
+function scanSvelte(texts, svelteMajor = 0) {
   const violations = [];
+  // Svelte 5 的 legacy 兼容模式是官方合法用法：整个组件都用 $: / export let /
+  // createEventDispatcher 而不含任何 rune 时，组件会运行在 legacy 模式（cyber-egg-memo 实测 121 处误报）。
+  // 只有「同一组件混用 runes 与 legacy 语法」才构成 Svelte 5 违规；非 Svelte 5 项目维持原判定。
+  const svelte5Project = svelteMajor >= 5;
+  const RUNE_RE = /\$(?:state|derived|effect|props|bindable|inspect|host)\b/;
   for (const { file, text, ext } of texts) {
     if (ext !== '.svelte') continue;
+    const hasRunes = RUNE_RE.test(text);
+    if (svelte5Project && !hasRunes) continue; // 纯 legacy 模式组件：合法
     const lines = text.split(/\r?\n/);
     lines.forEach((line, i) => {
       if (/\bexport\s+let\s+/.test(line)) violations.push({ file, line: i + 1, rule: 'svelte4-export-let', snippet: line.trim().slice(0, 80) });
@@ -363,7 +389,13 @@ async function main() {
 
   const contract = extractContract(texts);
   const css = scanCss(cssTexts);
-  const svelteViolations = scanSvelte(texts);
+  let svelteMajor = 0;
+  try {
+    const pkg = JSON.parse(await readFile(join(projectDir, 'package.json'), 'utf8'));
+    const dep = (pkg.dependencies && pkg.dependencies.svelte) || (pkg.devDependencies && pkg.devDependencies.svelte) || '';
+    svelteMajor = parseInt(String(dep).replace(/[^\d.]/g, '').split('.')[0], 10) || 0;
+  } catch (_) { /* 无 package.json 时按旧行为 */ }
+  const svelteViolations = scanSvelte(texts, svelteMajor);
   const antiCheat = scanAntiCheat(texts, css);
 
   const outDir = resolve(o.out);

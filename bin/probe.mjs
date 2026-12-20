@@ -1069,7 +1069,9 @@ async function collectStorageKeys() {
  *  记录此字段避免审计结论误读（不阻断，只提示）。 */
 function detectDataState() {
   const text = (document.body.innerText || '').trim();
-  const emptyHint = /暂无|没有|无数据|空空|还是空的|为空|empty|no\s+data|nothing here|还没有/i.test(text);
+  // 空态文案需匹配「空状态短语」，不能用裸「暂无 / 没有 / 还没有」：
+  // 内容页里番剧名「没有辣妹会对阿宅温柔!?」、无评分占位「暂无」都会误触发（bangumi 实测）。
+  const emptyHint = /暂无(?:数据|内容|结果|记录|比赛|条目|项目|信息|收藏|匹配|可用|更多)|没有(?:找到|数据|记录|比赛|符合|结果|内容)|未找到|无数据|空空如也|还是空的|列表为空|数据为空|内容为空|empty|no\s+data|nothing here|还没有(?:比赛|记录|数据|内容|结果|收藏|任何)/i.test(text);
   const isVisible = (el) => {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
@@ -1198,7 +1200,7 @@ function applyEmptyStress() {
   if (target) { target.innerHTML = ''; target.style.display = 'none'; }
 
   const bodyText = document.body.innerText || '';
-  const emptyHint = /暂无|空空|还是空的|为空|没有数据|无数据|empty|nothing here|no\s+data/i.test(bodyText);
+  const emptyHint = /暂无(?:数据|内容|结果|记录|比赛|条目|项目|信息|收藏|匹配|可用|更多)|没有(?:找到|数据|记录|比赛|符合|结果|内容)|未找到|无数据|空空如也|还是空的|列表为空|数据为空|内容为空|empty|nothing here|no\s+data|还没有(?:比赛|记录|数据|内容|结果|收藏|任何)/i.test(bodyText);
   const emptyNodes = Array.from(document.querySelectorAll('[class*="empty"], [class*="placeholder"], [class*="skeleton"]')).length;
   return {
     targetSelector: target ? `${target.tagName.toLowerCase()}${target.className ? '.' + String(target.className).trim().split(/\s+/)[0] : ''}` : null,
@@ -1520,6 +1522,17 @@ async function main() {
           };
         });
         perf.interactionPaintMs = await measureInteractionPaint(page);
+        // measureInteractionPaint 会真实点击首个安全按钮，可能打开抽屉/弹窗或切换视图。
+        // 主视口后续的 SoM/APCA/美学/人机工学/数据态必须在「初始基态」上采集，
+        // 否则会把点击后才出现的控件（cyber-egg 实测：抽屉 tab 被算成相邻热区 gap=0）当成页面本身的问题。
+        if (vp.key === '02-mobile-390' && typeof perf.interactionPaintMs === 'number') {
+          try {
+            await page.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+            try { await page.waitForLoadState('networkidle', { timeout: 6000 }); } catch (_) { /* 长连接应用忽略 */ }
+            await page.evaluate(() => document.fonts && document.fonts.ready);
+            await page.waitForTimeout(500);
+          } catch (_) { /* 忽略，按当前状态继续 */ }
+        }
 
         // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
         let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null;
@@ -1643,6 +1656,7 @@ async function main() {
       target,
       projectDir: opts.projectDir || null,
       generatedAt: new Date().toISOString(),
+      fixedTime: FIXED_TIME.toISOString(), // 截图与运行期使用的固定时钟；日期敏感的页面（如赛程默认时间范围）会据此落到对应数据态
       outputDir: outDir,
       screenshots: shots,
       viewports: VIEWPORTS.map((v) => ({ label: v.label, size: `${v.width}x${v.height}`, dpr: v.dpr })),

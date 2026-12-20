@@ -134,6 +134,39 @@ describe('static-audit.mjs accuracy & fail-closed checks', () => {
     });
   });
 
+  it('does not flag non-interactive class/container selectors as hidden interactive controls', async () => {
+    await withTempDir(async (dir) => {
+      await writeFile(join(dir, 'r.css'), '.filter-toggle{display:none}.site-header .eyebrow{display:none}.filter-shell{display:none}.filter-block > summary::-webkit-details-marker{display:none}');
+      let res = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res.status, 0);
+      let data = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data.css.hiddenInteractiveRules, 0);
+
+      await writeFile(join(dir, 'r2.css'), '.filter-toggle-bar{display:none}.btn.primary{display:none}[role="button"]{display:none}');
+      res = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res.status, 0);
+      data = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data.css.hiddenInteractiveRules, 2);
+    });
+  });
+
+  it('does not flag Svelte 5 legacy-mode components but catches mixed runes + legacy syntax', async () => {
+    await withTempDir(async (dir) => {
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ devDependencies: { svelte: '^5.0.0' } }));
+      await writeFile(join(dir, 'Legacy.svelte'), `<script>\n  export let a = 1;\n  $: b = a + 1;\n</script>`);
+      let res = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res.status, 0);
+      let data = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.deepEqual(data.svelte.violations, []);
+
+      await writeFile(join(dir, 'Mixed.svelte'), `<script>\n  let a = $state(1);\n  export let b = 2;\n  $: c = a + b;\n</script>`);
+      res = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res.status, 0);
+      data = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data.svelte.violations.length, 2);
+    });
+  });
+
   it('extracts tables from all Dexie .stores() blocks', async () => {
     await withTempDir(async (dir) => {
       await writeFile(join(dir, 'db.js'), `

@@ -80,6 +80,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
   <main>
     <article class="card"><p class="oklch-text">这是一段使用 oklch() 颜色的可见正文。</p></article>
     <article class="card"><p class="oklch-text">第二张卡片内容。</p></article>
+    <article class="card"><p class="oklch-text">没有辣妹会对阿宅温柔!? 暂无</p></article>
     <button type="button">查看</button>
   </main>
 </body>
@@ -96,6 +97,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       assert.match(telemetry.meta.target, /^http:\/\/127\.0\.0\.1:\d+\//);
       assert.equal(telemetry.dataState.state, 'content');
       assert.ok(telemetry.dataState.itemCount >= 2);
+      assert.equal(telemetry.dataState.emptyHint, false, 'content text containing 暂无/没有 must not count as an empty hint');
       assert.ok(telemetry.geometry.contrast.checked > 0, 'oklch() text should be measured by contrast');
       assert.ok(telemetry.apca.checked > 0, 'oklch() text should be measured by APCA');
       assert.equal(telemetry.gateMetrics.hasHorizontalOverflow, false);
@@ -113,12 +115,12 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <style>button { min-height: 44px; min-width: 44px; }</style>
+  <style>button { min-height: 44px; min-width: 44px; } article.card { min-height: 24px; padding: 8px; }</style>
 </head>
 <body>
   <main>
     <button type="button" onclick="localStorage.setItem('__destroyed__', '1')">删除全部</button>
-    <button type="button" onclick="localStorage.setItem('__safe_clicked__', '1')">切换视图</button>
+    <button type="button" onclick="localStorage.setItem('__safe_clicked__', '1'); document.querySelector('main').innerHTML='<div class=drawer><button>抽屉一</button><button>抽屉二</button></div>'">切换视图</button>
     <article class="card">内容卡片</article>
   </main>
 </body>
@@ -135,6 +137,12 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       const keys = telemetry.storageKeys?.localStorageKeys || [];
       assert.equal(keys.includes('__destroyed__'), false, 'destructive button must not be clicked');
       assert.equal(keys.includes('__safe_clicked__'), true, 'safe button should be used for interaction paint timing');
+      // 点击后页面被改写为只有抽屉按钮；主视口采集前必须已重载回初始基态
+      assert.equal(telemetry.dataState.state, 'content');
+      assert.ok(telemetry.dataState.itemCount >= 1, 'measurements must run on the restored base state');
+      assert.equal(telemetry.runtime.interactionPaintMs !== null && telemetry.runtime.interactionPaintMs !== undefined, true);
+      const somTexts = (telemetry.somMap || []).map((s) => s.text || '').join('|');
+      assert.equal(/抽屉/.test(somTexts), false, 'drawer buttons injected by the probe click must not leak into SoM/ergonomics');
     });
   });
 
