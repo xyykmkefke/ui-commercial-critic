@@ -1,0 +1,205 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { chromium } from 'playwright';
+import { exploreStates } from '../bin/crawler.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PROBE = join(ROOT, 'bin', 'probe.mjs');
+
+function findBrowserExecutable() {
+  if (process.env.CHROME_EXECUTABLE && existsSync(process.env.CHROME_EXECUTABLE)) {
+    return process.env.CHROME_EXECUTABLE;
+  }
+  const pwDefault = chromium.executablePath();
+  if (pwDefault && existsSync(pwDefault)) return pwDefault;
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ];
+  return candidates.find((p) => existsSync(p)) || null;
+}
+
+const EXECUTABLE = findBrowserExecutable();
+
+async function withTempDir(fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'ui-critic-e2e-'));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function withHtmlServer(html, fn) {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  try {
+    return await fn(`http://127.0.0.1:${port}/`);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+}
+
+describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE && 'No Chromium/Chrome executable found' }, () => {
+  it('probe.mjs serves local dir over HTTP, measures oklch() colors, and detects content dataState', async () => {
+    await withTempDir(async (dir) => {
+      const siteDir = join(dir, 'site');
+      const outDir = join(dir, 'out');
+      await (await import('node:fs/promises')).mkdir(siteDir, { recursive: true });
+      await writeFile(join(siteDir, 'index.html'), `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: oklch(0.98 0.005 250); color: oklch(0.21 0.01 250); }
+    header { padding: 12px 16px; }
+    .card { padding: 16px; margin: 12px 16px; background: oklch(1 0 0); border-radius: 12px; }
+    .oklch-text { color: oklch(0.25 0.02 250); }
+    button { min-height: 44px; min-width: 44px; padding: 0 16px; transition: opacity 150ms ease; }
+  </style>
+</head>
+<body>
+  <header><h1>测试页</h1></header>
+  <main>
+    <article class="card"><p class="oklch-text">这是一段使用 oklch() 颜色的可见正文。</p></article>
+    <article class="card"><p class="oklch-text">第二张卡片内容。</p></article>
+    <button type="button">查看</button>
+  </main>
+</body>
+</html>`);
+
+      const res = spawnSync(
+        process.execPath,
+        [PROBE, siteDir, '--out', outDir, '--executable', EXECUTABLE],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+
+      const telemetry = JSON.parse(await readFile(join(outDir, 'telemetry.json'), 'utf8'));
+      assert.match(telemetry.meta.target, /^http:\/\/127\.0\.0\.1:\d+\//);
+      assert.equal(telemetry.dataState.state, 'content');
+      assert.ok(telemetry.dataState.itemCount >= 2);
+      assert.ok(telemetry.geometry.contrast.checked > 0, 'oklch() text should be measured by contrast');
+      assert.ok(telemetry.apca.checked > 0, 'oklch() text should be measured by APCA');
+      assert.equal(telemetry.gateMetrics.hasHorizontalOverflow, false);
+      assert.equal(telemetry.gateMetrics.occludedTargets, 0);
+    });
+  });
+
+  it('probe.mjs measureInteractionPaint skips destructive first button', async () => {
+    await withTempDir(async (dir) => {
+      const siteDir = join(dir, 'site');
+      const outDir = join(dir, 'out');
+      await (await import('node:fs/promises')).mkdir(siteDir, { recursive: true });
+      await writeFile(join(siteDir, 'index.html'), `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <style>button { min-height: 44px; min-width: 44px; }</style>
+</head>
+<body>
+  <main>
+    <button type="button" onclick="localStorage.setItem('__destroyed__', '1')">删除全部</button>
+    <button type="button" onclick="localStorage.setItem('__safe_clicked__', '1')">切换视图</button>
+    <article class="card">内容卡片</article>
+  </main>
+</body>
+</html>`);
+
+      const res = spawnSync(
+        process.execPath,
+        [PROBE, siteDir, '--out', outDir, '--executable', EXECUTABLE],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+
+      const telemetry = JSON.parse(await readFile(join(outDir, 'telemetry.json'), 'utf8'));
+      const keys = telemetry.storageKeys?.localStorageKeys || [];
+      assert.equal(keys.includes('__destroyed__'), false, 'destructive button must not be clicked');
+      assert.equal(keys.includes('__safe_clicked__'), true, 'safe button should be used for interaction paint timing');
+    });
+  });
+
+  it('crawler.mjs skips destructive buttons and disambiguates duplicate-label buttons by index', async () => {
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+  <button id="del" onclick="document.body.dataset.bad='1'">删除</button>
+  <button id="d1" onclick="document.getElementById('slot').innerHTML='<section class=panel-one><h1>一</h1></section>'">详情</button>
+  <button id="d2" onclick="document.getElementById('slot').innerHTML='<div class=panel-two><p><span>二</span></p></div>'">详情</button>
+  <div id="slot"></div>
+</body>
+</html>`;
+    await withHtmlServer(html, async (url) => {
+      const browser = await chromium.launch({ headless: true, executablePath: EXECUTABLE });
+      try {
+        const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const page = await ctx.newPage();
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        const result = await exploreStates(page, { target: url, maxClicks: 5 });
+
+        assert.equal(result.skippedDestructive.length, 1);
+        assert.equal(result.skippedDestructive[0].text, '删除');
+        assert.equal(result.explored, 2, 'both duplicate-label buttons should produce distinct states');
+        assert.equal(result.states.length, 2);
+        await ctx.close();
+      } finally {
+        await browser.close();
+      }
+    });
+  });
+
+  it('crawler.mjs verifies Escape reversibility on opened dialog', async () => {
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+  <button id="openBtn">打开弹层</button>
+  <div id="dlgSlot"></div>
+  <script>
+    document.getElementById('openBtn').addEventListener('click', () => {
+      document.getElementById('dlgSlot').innerHTML = '<div role="dialog" class="modal"><p>弹层内容</p></div>';
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') document.getElementById('dlgSlot').innerHTML = '';
+    });
+  </script>
+</body>
+</html>`;
+    await withHtmlServer(html, async (url) => {
+      const browser = await chromium.launch({ headless: true, executablePath: EXECUTABLE });
+      try {
+        const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const page = await ctx.newPage();
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        const result = await exploreStates(page, { target: url, maxClicks: 3 });
+
+        assert.equal(result.explored, 1);
+        assert.equal(result.states[0].dialogOpen, true);
+        assert.equal(result.states[0].escapeClosed, true);
+        await ctx.close();
+      } finally {
+        await browser.close();
+      }
+    });
+  });
+});
