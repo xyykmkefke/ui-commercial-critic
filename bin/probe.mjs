@@ -905,9 +905,12 @@ function collectPipelineAudit() {
   const layoutProps = new Set(['all', 'width', 'height', 'top', 'left', 'right', 'bottom', 'margin', 'padding']);
 
   // 1) 非合成层过渡（对布局属性做动画会触发高频重排）
+  // 注意：transition-property 默认值就是 all，必须同时满足 transitionDuration > 0 才算真正声明了过渡
   const badTransitions = [];
   for (const el of document.querySelectorAll('body *')) {
     const cs = getComputedStyle(el);
+    const durations = (cs.transitionDuration || '0s').split(',').map((s) => parseFloat(s) || 0);
+    if (!durations.some((d) => d > 0)) continue;
     const props = (cs.transitionProperty || '').split(',').map((s) => s.trim()).filter(Boolean);
     const bad = props.filter((p) => layoutProps.has(p));
     if (bad.length) badTransitions.push({ selector: pathOf(el), properties: bad });
@@ -987,7 +990,16 @@ function applyOverflowStress(opts) {
   const LONG = '这是一个用于压力测试的超长中英文混合标题SuperLongStressText用于验证截断与换行兜底机制是否撑破卡片布局边界';
   const store = { titles: [], images: [], list: null };
 
-  const titleCandidates = Array.from(document.querySelectorAll('h1, h2, h3, [class*="title"], [class*="name"], [class*="name"] span'));
+  const titleCandidates = Array.from(document.querySelectorAll('h1, h2, h3, [class*="title"], [class*="name"], [class*="name"] span'))
+    .filter((el) => {
+      if (el.closest('.sr-only, [hidden], [aria-hidden="true"]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return false;
+      const cs = getComputedStyle(el);
+      if (cs.clip && cs.clip !== 'auto') return false;
+      if (cs.clipPath && /inset\(50/.test(cs.clipPath)) return false;
+      return true;
+    });
   for (const el of titleCandidates.slice(0, 20)) {
     store.titles.push({ el, html: el.innerHTML });
     el.textContent = LONG;
@@ -998,10 +1010,16 @@ function applyOverflowStress(opts) {
   }
 
   // v4.0：克隆列表项至 2000 条，测主线程 TBT / CLS（验证 content-visibility 与分批渲染）
+  // 仅选【同构子元素】的列表容器（排除 main/body 这类页面级容器，避免把整页 section 克隆 2000 份）
   let cloned = 0;
   if (cloneTo > 0) {
-    const containers = Array.from(document.querySelectorAll('main, [class*="list"], [class*="grid"], [class*="items"], ul, ol'))
-      .filter((el) => el.children.length >= 2);
+    const containers = Array.from(document.querySelectorAll('[class*="list"], [class*="grid"], [class*="items"], ul, ol, tbody'))
+      .filter((el) => {
+        if (el.children.length < 2) return false;
+        const tags = Array.from(el.children).map((c) => c.tagName);
+        const first = tags[0];
+        return tags.filter((t) => t === first).length / tags.length >= 0.8;
+      });
     const list = containers.sort((a, b) => b.children.length - a.children.length)[0] || null;
     if (list) {
       const originals = Array.from(list.children);
@@ -1020,6 +1038,7 @@ function applyOverflowStress(opts) {
   const clamp = store.titles.map(({ el }) => {
     const cs = getComputedStyle(el);
     return {
+      selector: `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : ''}`,
       lineClamp: cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp') || 'none',
       overflow: cs.overflow,
       broken: el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2,
@@ -1203,17 +1222,34 @@ async function runPixelDiff(baselineDir, afterDir, outDir) {
 
 /** PWA 离线断网韧性：首次加载后切离线并重载，验证离线壳仍可渲染。 */
 async function measureOffline(browser, target, timeout) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  // 离线壳依赖 Service Worker，本上下文必须允许 SW（常规探针上下文仍 block 以避开旧缓存）
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   let offlineResilient = false, detail = '';
   try {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
     try { await page.waitForLoadState('networkidle', { timeout: 4000 }); } catch (_) { /* 忽略 */ }
     await page.waitForTimeout(300);
+    // 等待 SW 就绪并接管页面（首次注册后需再加载一次才受控）
+    let swReady = false;
+    try {
+      swReady = await page.evaluate(async () => {
+        if (!('serviceWorker' in navigator)) return false;
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((r) => setTimeout(() => r(null), 3000)),
+        ]);
+        return !!reg;
+      });
+      if (swReady) {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 });
+        await page.waitForTimeout(400);
+      }
+    } catch (_) { /* 无 SW 继续按普通页面测试 */ }
     await ctx.setOffline(true);
     let reloadOk = true;
     try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 }); }
-    catch (e) { reloadOk = false; detail = String(e.message || e).slice(0, 120); }
+    catch (e) { reloadOk = false; detail = String(e.message || e).slice(0, 120).replace(/\s+/g, ' '); }
     if (reloadOk) {
       await page.waitForTimeout(400);
       const info = await page.evaluate(() => ({
@@ -1221,9 +1257,9 @@ async function measureOffline(browser, target, timeout) {
         hasErrorPage: !!document.querySelector('#main-frame-error, .neterror') || /ERR_INTERNET_DISCONNECTED|ERR_FAILED/i.test(document.body.innerText || ''),
       }));
       offlineResilient = !info.hasErrorPage && info.textLen > 20;
-      detail = `textLen=${info.textLen}, errorPage=${info.hasErrorPage}`;
+      detail = `textLen=${info.textLen}, errorPage=${info.hasErrorPage}, sw=${swReady}`;
     }
-  } catch (e) { detail = String(e.message || e).slice(0, 120); }
+  } catch (e) { detail = String(e.message || e).slice(0, 120).replace(/\s+/g, ' '); }
   try { await ctx.close(); } catch (_) { /* 忽略 */ }
   return { offlineResilient, detail };
 }
