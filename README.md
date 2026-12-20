@@ -1,123 +1,144 @@
 # ui-commercial-critic
 
-> **商业级前端视觉与交互自主复查系统** —— 用确定性证据消灭 AI 的「看图幻觉」，用功能契约锁防止重构改丢业务逻辑。
+> **商业级前端 UI/UX 审计与验证编译器（v4.1）** —— 用确定性证据消灭 AI 的「看图幻觉」，用契约锁与硬性放行门禁（Release Gate）防止弱模型重构时丢逻辑、刷分或破坏布局。
 
-当前 AI 生成的 Web / 移动端前端普遍带有「极客工具表单 / 学生试验品感（AI Slop）」：首屏被平铺的筛选控件霸占、浏览器原生控件裸露、滥用等宽字体与贯穿全屏的 1px 分割线、强关联信息跨对角线撕裂、缺少加载骨架与空状态兜底、移动端触控热区过小与虚拟键盘遮挡。
+当前 AI 生成的 Web / 移动端前端普遍带有「极客工具表单 / 学生试验品感（AI Slop）」。更棘手的是：当执行复查与重构的 AI 模型前端审美与综合能力偏弱时，纯文本提示词会导致**看图/读码幻觉**、**审美失控**与**静默改丢业务逻辑**。
 
-更棘手的是：当执行复查的 AI 模型本身前端审美偏弱时，纯文本提示词会导致两个严重问题——**看图/读码幻觉**（盲猜像素热区与色彩对比度）和**审美失控或改丢逻辑**（写出廉价渐变，或推翻旧 DOM 时静默丢失事件监听、路由参数、本地存储逻辑）。
+本项目将「确定性无头浏览器测量」与「渐进式加载评审引擎 + 门禁裁判」结合，把「高级感」拆解为可计算的几何、色彩与运行时指标。
 
-本项目采用**双模混合架构**解决这两个问题：
+## 核心能力矩阵
 
-| 模块 | 作用 | 解决什么 |
-| --- | --- | --- |
-| `bin/probe.mjs` | Playwright 无头浏览器实证取证 + 内存破坏性压测 | **消除幻觉**：所有像素、性能、控件数字由浏览器客观测量 |
-| `SKILL.md` + `references/` | 渐进式加载的评审引擎 + 底层审美与架构锁 | **兜住下限**：弱模型也能做出商业级重构，且不改丢业务代码 |
-
----
+| 模块 | 能力 |
+| --- | --- |
+| `bin/probe.mjs` | 确定性仿真（时钟暂停/动画定格/HAR）、多视口 + 冷启动抓拍、SoM 数字角标、Axe WCAG 2.2 AA + APCA $L^c$、遮挡/截断/热区拥挤/阅读顺序/光学对齐、计算美学、渲染管线审计、150% 缩放/2000 条克隆/离线韧性压测、`--verify` 像素差分 |
+| `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长） |
+| `bin/crawler.mjs` | 无损状态空间漫游：过滤破坏性控件、DOM 骨架指纹去重、逐状态截图、Escape 可逆性、Hash 返回滚动恢复 |
+| `bin/gatekeeper.mjs` | 确定性放行裁判：Schema 校验 + 6 项硬阻断 + 4 项软警告，`exit 0/1` |
+| `SKILL.md` + `references/` | 渐进式评审引擎：4 条红线、功能契约锁、公理库、有界自我修正闭环（最多 3 轮） |
+| `schemas/audit-report.schema.json` | 审计中间报告 Schema：每条缺陷强制绑定 SoM/公理/实测证据 |
 
 ## 快速开始
 
 ```bash
-# 1. 安装依赖（playwright + @axe-core/playwright）
+# 1. 安装依赖（纯 JS + Playwright 官方包，无 C++ 原生图像库）
 npm install
 
-# 2. 首次使用需安装 Chromium 浏览器内核（若系统尚未安装）
+# 2. 首次使用安装 Chromium（若系统尚未安装）
 npx playwright install chromium
 
-# 3. 运行探针对目标页面取证
-node bin/probe.mjs http://localhost:4173/#/live
-# 也支持本地文件
-node bin/probe.mjs file:///path/to/index.html
+# 3. 重构前：保存契约基准与视觉基准
+node bin/static-audit.mjs ./my-project --save-baseline
+node bin/probe.mjs ./my-project --save-baseline --project-dir ./my-project
 ```
 
-运行后默认在 `./.ui-audit/` 生成 **10 张截图 + 1 份结构化数据**（v2.0 新增 SoM 角标图）：
+> 传入本地路径或目录时，`probe.mjs` 会自动启动临时 Node 静态 http 服务（随机端口），不再直接用 `file://`；同时 `serviceWorkers: 'block'` 屏蔽旧 PWA 缓存。
+
+### 四个 CLI
+
+```bash
+# 探针：多视口截图 + SoM + Axe/APCA + 美学/管线/光学 + 四象限压测
+node bin/probe.mjs <URL|dir> [--out ./.ui-audit] [--timeout 30000]
+                   [--executable <chromium>] [--project-dir <path>]
+                   [--save-baseline | --verify]
+
+# 静态源码与契约审计
+node bin/static-audit.mjs <project-dir> [--out ./.ui-audit] [--save-baseline | --verify]
+
+# 无损状态空间爬虫（独立运行；probe 也会自动调用）
+node bin/crawler.mjs <URL|dir> [--out ./.ui-audit] [--max 6] [--executable <chromium>]
+
+# 放行门禁（读取 .ui-audit/after/telemetry.json、static-audit.json、delta.json、audit-report.json）
+node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
+```
+
+### 输出文件（默认 `./.ui-audit/`）
 
 | 文件 | 说明 |
 | --- | --- |
-| `01-cold-start.png` | `domcontentloaded` 瞬间首帧，专抓 Svelte 5 + Dexie / IndexedDB 异步水合的冷启动空状态闪烁 |
-| `02-mobile-390.png` / `-full.png` | 390×844 主流移动端（DPR=2）首屏 / 完整页 |
-| `02b-mobile-som.png` | **Set-of-Mark 数字角标锚定图**：可交互元素带 `[1][2][3]` 徽章，缺陷引用 `[SoM #N]` |
-| `03-narrow-320.png` / `-full.png` | 320×568 极端窄屏首屏 / 完整页 |
-| `04-desktop-1440.png` / `-full.png` | 1440×900 桌面端首屏 / 完整页 |
-| `05-stress-overflow-fallback.png` | 内存注入 45 字超长中英混合标题 + 失效图片，验证截断与无图降级 |
-| `06-stress-empty.png` | 内存清空主列表，验证空状态兜底 |
-| `telemetry.json` | **Agent 唯一可信数据源**：CLS/Long Tasks/TBT/交互帧延迟、触控热区、横向溢出、顶部控制区占比、原生控件、字号梯度、安全区/键盘/手势、alpha 合成对比度、SoM 角标映射、Axe WCAG 2.2 AA 违规、APCA $L^c$、物理遮挡、文本硬裁剪、对齐熵、压测结果、自动红线判定 |
+| `01-cold-start.png` | `domcontentloaded` 瞬间首帧（抓异步水合空状态闪烁） |
+| `02-mobile-390.png` / `-full.png` | 390×844 首屏（动画定格 + 时钟暂停）/ 完整页 |
+| `02b-mobile-som.png` | Set-of-Mark 数字角标锚定图（缺陷引用 `[SoM #N]`） |
+| `03-narrow-320.png` / `-full.png` | 320×568 极端窄屏 |
+| `04-desktop-1440.png` / `-full.png` | 1440×900 桌面端 |
+| `05-stress-zoom150.png` | 系统字体 150% 放大压测 |
+| `06-stress-overflow.png` | 超长文本 + 无图 + 2000 条克隆压测 |
+| `07-stress-empty.png` | 空状态压测 |
+| `state-{n}.png` | 状态空间漫游中每个新 UI 状态 |
+| `telemetry.json` | 结构化指标（含 `gateMetrics` / `somMap` / `axe` / `apca` / `aesthetics` / `pipeline` / `ergonomics` / `crawl` / `offline`） |
+| `static-audit.json` / `contract.json` | 契约 + CSS 架构 + Svelte5 + 反作弊扫描 |
+| `baseline/`、`after/` | `--save-baseline` 与 `--verify` 的快照（含 `network.har`） |
+| `delta.json` | 指标前后对比 + `pixelDiffPercent` + `storageKeysIntact` |
+| `verify-side-by-side.png` / `verify-diff.png` | 前后并排图 / 像素差异高亮图 |
 
-控制台会打印精简摘要，例如：
+### 放行门禁指标表（`gatekeeper.mjs`）
 
+**6 项硬阻断（任一失败 → `exit 1`）**
+
+| # | 检查 | 读取字段 |
+| --- | --- | --- |
+| 1 | 报告符合 `audit-report.schema.json` | `audit-report.json` |
+| 2 | 残余 `P0 === 0` 且 `P1 === 0` | `findings[].severity` |
+| 3 | 硬功能契约零丢失（`missingHooks === 0`） | `static-audit.json` |
+| 4 | 全视口零横向溢出 | `gateMetrics.hasHorizontalOverflow` |
+| 5 | 零元素物理遮挡 | `gateMetrics.occludedTargets` |
+| 6 | 主控热区 ≥44px 且无 JS 运行时报错 | `gateMetrics.smallTouchTargets` / `consoleErrors` |
+
+**4 项软警告（仅提示，不阻断，防止为过考而破坏布局）**
+
+| # | 检查 | 读取字段 |
+| --- | --- | --- |
+| 1 | 垂直对齐轴 ≤ 10 条 | `gateMetrics.alignmentAxesCount` |
+| 2 | 留白率 ≥ 0.32 | `gateMetrics.whitespaceRatio` |
+| 3 | 内联文本链接尺寸 | `gateMetrics.inlineLinkSmall` |
+| 4 | 实验室 TBT ≤ 150ms | `gateMetrics.tbtMs` |
+
+参考信息（不阻断）：`offlineResilient`、`gestaltProximityRatio`、`cls`、`cheatRisk`、`imeRisky`、`pixelDiffPercent`、`storageKeysIntact`。
+
+## 完整工作流（AI 驱动闭环）
+
+```text
+① 基准      ui-static --save-baseline + ui-probe --save-baseline
+② 诊断      输出符合 schemas/audit-report.schema.json 的缺陷报告（绑定 SoM/公理/实测）
+③ 重构      按技术栈边界 + design-tokens / inline-svg-kit / archetype-blueprints 执行
+④ 验收      ui-static --verify + ui-probe --verify + ui-gate
+⑤ 修正      若 ui-gate exit 1 → 按失败项定向修复（最多 3 轮）直到 GATEKEEPER: PASSED
 ```
-CLS         : 0  ✓ 正常
-触控热区    : 9/9 不达标(<44px)
-横向溢出    : ✓ 无
-顶部控制区  : 9.5% 视口
-原生控件    : select=2 checkbox=0
-── 自动判定 ──
-  [P1] H01 9 个触控热区 <44×44px
-  [P1] A04 viewport 未声明 viewport-fit=cover
-```
 
-### 命令行选项
-
-```
-用法: node bin/probe.mjs <URL> [options]
-
-  -o, --out <dir>          输出目录（默认 ./.ui-audit）
-  -t, --timeout <ms>       导航超时（默认 30000）
-  -e, --executable <path>  自定义 Chromium 可执行文件
-  --save-baseline          重构前保存基准到 .ui-audit/baseline/
-  --verify                 重构后验收：生成 delta.json + verify-comparison.png
-  -h, --help               帮助
-  -v, --version            版本
-```
-
-**v2.0 验收闭环**：
-
-```bash
-# 重构前：保存基准
-node bin/probe.mjs <URL> --save-baseline
-
-# ……AI 按 SKILL.md 完成重构……
-
-# 重构后：确定性验收（输出 delta.json 与左右对比图）
-node bin/probe.mjs <URL> --verify
-```
-
-> 所有测量均为**只读观测**；压测仅在浏览器内存中临时注入异常态并立即还原，**绝不修改任何项目源码**。
-
----
+要点：
+- **先取证后动刀**：没有 `telemetry.json` 不开审；所有数字可检索。
+- **契约分级**：硬契约（存储键、IndexedDB/Dexie 库表、Hash 路由、核心业务函数、关键事件类型）丢失即阻断；视图层 `id`/`data-*` 允许推翻重做，但需在报告 `viewMapping` 声明。
+- **单文件安全修改**：>400 行的单文件 PWA 严禁整文件覆写，必须分三步局部替换（`<style>` → DOM 骨架 → `<script>` 选择器映射）。
+- **反作弊**：禁止用 `display:none` 隐藏控件、堆砌 `!important`、删业务字段。
+- **确定性**：`--verify` 时通过时钟暂停 + 动画定格 + HAR 回放消除 VRT 噪音；大幅重构后以并排图 + `delta.json` 为主凭证。
+- **探针反模式**：禁止 0/100/300ms 序列帧抓拍、禁止 `setViewportSize` 模拟 iOS 键盘、禁止静态读 `backgroundColor` 算对比度、禁止单卡片 ≤4 字段硬上限。
 
 ## 作为 Agent Skill 接入主流 AI IDE
 
-本仓库的 `SKILL.md` 遵循渐进式加载规范，可直接挂载到主流编程 Agent。接入后，Agent 会在审查前端页面时自动加载评审引擎。
-
 ### Claude Code
-
-将本仓库作为 skill 复制到项目的 `.claude/skills/` 目录：
 
 ```bash
 mkdir -p <your-project>/.claude/skills
 cp -r ui-commercial-critic <your-project>/.claude/skills/ui-commercial-critic
 ```
 
-Claude Code 会自动读取 `.claude/skills/ui-commercial-critic/SKILL.md` 的 YAML frontmatter（`name` + `description`）识别触发条件。也可在 `CLAUDE.md` 中显式声明：
+Claude Code 自动读取 `.claude/skills/ui-commercial-critic/SKILL.md` 的 YAML frontmatter。也可在 `CLAUDE.md` 声明：
 
 ```markdown
 审查或重构前端页面时，加载 .claude/skills/ui-commercial-critic/SKILL.md，
-严格按其四阶段输出协议执行，并先运行 bin/probe.mjs 取证。
+严格按其四阶段输出协议执行，并先运行 bin/probe.mjs 与 bin/static-audit.mjs 取证。
 ```
 
 ### Cursor
-
-复制技能文件到 `.cursor/rules/`：
 
 ```bash
 mkdir -p <your-project>/.cursor/rules
 cp ui-commercial-critic/SKILL.md <your-project>/.cursor/rules/ui-commercial-critic.mdc
 cp -r ui-commercial-critic/references <your-project>/.cursor/rules/
 cp -r ui-commercial-critic/bin <your-project>/.cursor/rules/
+cp -r ui-commercial-critic/schemas <your-project>/.cursor/rules/
 ```
 
-在 `.mdc` 文件顶部补全 Cursor 规则头：
+在 `.mdc` 顶部补全规则头：
 
 ```yaml
 ---
@@ -129,100 +150,48 @@ alwaysApply: false
 
 ### Cline / Roo Code
 
-两者均支持项目级自定义指令文件。将 SKILL.md 内容放入：
-
-```
-Cline:     <your-project>/.clinerules
-Roo Code:  <your-project>/.roo/rules/ui-commercial-critic.md
+```text
+Cline:    <your-project>/.clinerules
+Roo Code: <your-project>/.roo/rules/ui-commercial-critic.md
 ```
 
-或直接在工作区规则中引用：
+工作区规则中引用：
 
 ```markdown
 当用户要求审查/优化前端 UI 时，读取 ui-commercial-critic/SKILL.md，
 按 Step 0~3 协议执行；数据来源必须是 ui-probe 产出的 telemetry.json。
 ```
 
----
-
-## 完整工作流示例
-
-接入后，用一句话驱动 AI 完成闭环：
-
-```
-请审查当前项目的首页，消除「AI Slop」感并做商业级重构。
-严格按 ui-commercial-critic 的四阶段协议执行。
-```
-
-AI 会按以下闭环执行：
-
-### ① 抓取取证
-
-```bash
-node bin/probe.mjs http://localhost:4173/#/live
-```
-
-生成 6 类截图 + `telemetry.json`。AI 读取遥测数据，**不凭截图编造任何数字**。
-
-### ② 公理审计
-
-按 `SKILL.md` Step 2，每条缺陷挂靠编号：
-
-```
-[P0] [实证确认] [N01] 冷启动出现空状态闪烁
-- 客观证据：01-cold-start.png 对比 02-mobile-390.png，telemetry.runtime.cls=0.08
-- 机制归因：liveQuery 初始值 undefined 被误判为 []
-- 商业级重构方案：按 stack-guardrails 章节 3.3 严格区分 undefined 与 []，先渲染骨架
-```
-
-缺陷严格按 P0 > P1 > P2 排序，公理库覆盖尼尔森十大原则 `[N01]~[N10]`、格式塔 `[G01]~[G04]`、人机工学与运行时架构 `[H01]~[H04]` / `[A01]~[A05]`。
-
-### ③ 契约锁定重构
-
-- **Step 0**：扫描源码输出【核心逻辑锚点清单】（事件监听、筛选函数、Hash 参数、持久化 Key、快捷键）。
-- 根据 4 条红线判定执行 `[架构级推翻重做]` 或 `[局部外科精修]`。
-- 重构时按技术栈边界加载 `references/stack-guardrails.md`，样式从 `design-tokens.md` 复制，图标从 `inline-svg-kit.md` 复制（严禁手绘 SVG）。
-- **契约核对表**确认零遗漏后才交付。
-
-### ④ 二次抓取验收
-
-修改代码后**再次运行**探针，输出前后对比表：
-
-| 指标 | 重构前 | 重构后 | 目标 |
-| --- | --- | --- | --- |
-| CLS | 0.08 | 0.01 | < 0.05 |
-| 触控热区不达标 | 9 | 0 | 0 |
-| 横向溢出 | 有 | 无 | 无 |
-| 顶部控制区占比 | 38% | 18% | < 30% |
-| 原生控件残留 | 2 | 0 | 0 |
-
-未达标项继续迭代，直至全部通过。
-
----
-
 ## 项目结构
 
 ```text
 ui-commercial-critic/
-├── package.json                  # ESM 包配置，playwright + @axe-core/playwright + ui-probe CLI
-├── README.md                     # 本文件
-├── SKILL.md                      # 核心自主复查与架构级重构引擎（渐进式加载）
+├── package.json                      # ESM，四个 CLI：ui-probe / ui-crawl / ui-static / ui-gate
+├── README.md
+├── SKILL.md                          # 自主复查与有界自我修正闭环引擎（绑定 Gatekeeper）
+├── schemas/
+│   └── audit-report.schema.json      # 审计报告 JSON Schema
 ├── bin/
-│   └── probe.mjs                 # 无头浏览器取证 + 运行时监测 + 内存压测 CLI
+│   ├── probe.mjs                     # 确定性探针 + SoM + Axe/APCA + 光学/美学 + 四象限压测 + VRT
+│   ├── crawler.mjs                   # 安全 BFS 状态空间漫游器
+│   ├── static-audit.mjs              # 静态源码与功能契约审计器
+│   └── gatekeeper.mjs                # 确定性放行裁判（exit 0/1）
 └── references/
-    ├── design-tokens.md          # 商业级光影海拔 / 防眩光色阶 / 8pt 网格 / 排印微工艺
-    ├── inline-svg-kit.md         # 33 个标准 24×24 线性内联 SVG 图标（防手绘畸形）
-    ├── stack-guardrails.md       # 三大技术栈架构规范 + 功能契约锁检查清单
-    └── project-profiles.md       # 5 个目标项目的栈专属复查档案 + 探针反模式清单
+    ├── design-tokens.md              # oklch 色板 / 海拔 / 8pt 网格 / 样式化 select / 过渡
+    ├── inline-svg-kit.md             # 33 个 24×24 线性内联 SVG + .icon-inline 居中容器
+    ├── stack-guardrails.md           # 三类技术栈架构规范 + 契约锁 + IME/焦点环
+    ├── archetype-blueprints.md       # 三类垂直业务原型商业级装配蓝图
+    └── project-profiles.md           # 5 个目标项目的栈专属复查档案 + 探针反模式
 ```
 
 ## 设计原则
 
-1. **证据优先**：没有 `telemetry.json` 不开审，所有数字可检索。
-2. **契约至上**：先锁业务逻辑，再动 DOM；重构不丢一个监听器。
+1. **证据优先**：没有 `telemetry.json` / `static-audit.json` 不开审。
+2. **契约至上**：硬契约锁业务逻辑；视图层允许重构但需声明映射。
 3. **边界森严**：不引入目标技术栈之外的新依赖或框架。
 4. **渐进加载**：按需读取 `references/`，避免上下文过载。
-5. **人机工学**：≥44px 热区、去原生控件、零 CLS、防粘滞悬停、安全区适配。
+5. **门禁分级**：硬阻断兜底功能与可访问性，软警告不诱发刷分式重构。
+6. **人机工学**：≥44px 热区、防拥挤、去粘滞悬停、零 CLS、安全区适配。
 
 ## License
 

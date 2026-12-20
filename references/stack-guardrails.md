@@ -335,3 +335,48 @@ document.querySelectorAll('.score-mask').forEach((el) => {
 ```
 
 > 骨架屏是**同步渲染**的静态 HTML，首帧即可见；真实内容在 `onMount` + `liveQuery` 水合后替换，避免冷启动空状态闪烁（`[A02]` / 红线 D）。
+
+---
+
+## 章节 4：跨栈通用 —— 中文输入法（IME）与键盘焦点环（v4.1 加固）
+
+### 4.1 搜索框 / 输入框必须防护 IME 组合输入
+
+中文用户用拼音输入法时，每敲一个字母都会触发 `input` 事件。若搜索框监听 `input` 做实时过滤且未判断 `e.isComposing`，会打断选词框并触发全库重排。**任何 `input` 监听都必须具备组合态防护**（`static-audit.mjs` 会扫描缺失项）：
+
+```js
+let composing = false;
+searchEl.addEventListener('compositionstart', () => { composing = true; });
+searchEl.addEventListener('compositionend', () => { composing = false; runSearch(); });
+searchEl.addEventListener('input', (e) => {
+  if (composing || e.isComposing) return; // 组合输入中不触发检索
+  runSearch();
+});
+```
+
+Svelte 5 写法：
+
+```svelte
+<input
+  value={q}
+  oncompositionstart={() => (composing = true)}
+  oncompositionend={() => { composing = false; applyFilter(); }}
+  oninput={(e) => { if (!composing && !e.isComposing) applyFilter(); }}
+/>
+```
+
+### 4.2 自定义控件必须保留 `:focus-visible` 焦点环
+
+推翻重写控件后，禁止用 `outline: none` 无条件抹掉键盘焦点环。统一写法：
+
+```css
+:where(button, a, input, select, textarea, [role="button"]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+```
+
+### 4.3 长列表渲染选择（避免滚动恢复失准）
+
+- **固定等高卡片**：可用 `content-visibility: auto; contain-intrinsic-size: auto <真实高度>;`
+- **高度不固定的瀑布流**：改用**分批增量渲染**（每批 40 条 + `IntersectionObserver` 触底追加），避免 `contain-intrinsic-size` 估算偏差导致 `scrollY` 恢复失准（`[A03]`）。

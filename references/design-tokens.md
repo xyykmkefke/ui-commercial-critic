@@ -384,16 +384,46 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 ---
 
-## 11. 原生 `popover` + `@starting-style` 替代 `<select>`（零 JS）
+## 11. 下拉控件：优先「样式化原生 `<select>`」，多维筛选才用 `popover`
+
+> **v4.1 纠偏**：不要盲目用 `popover="auto"` 替换所有 `<select>`。原生 `<select>` 自带完整键盘上下键/Enter、屏幕阅读器 `role="listbox"` 语义与移动端原生滚轮选择器。弱模型手拼的 `popover` 若缺 ARIA 与方向键导航，会直接触发 Axe 违规并破坏键盘可用性。
+>
+> **决策**：① 单选 / 排序类控件 → 用**样式化原生 `<select>`**（保留 100% 原生体验，只重绘外观）；② 多条件复合筛选 → 用带完整 `role="listbox"` 键盘导航的 `<dialog>`/抽屉或原生 `popover`。
+
+### 11.1 样式化原生 `<select>`（推荐默认）
+
+```html
+<div class="select-wrap">
+  <select class="select" aria-label="地区筛选">
+    <option>全部</option><option>华东</option><option>华南</option>
+  </select>
+  <svg class="select-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+</div>
+```
+
+```css
+.select-wrap { position: relative; display: inline-flex; }
+.select {
+  appearance: none; -webkit-appearance: none;
+  min-height: 44px; padding: 0 36px 0 var(--sp-3);
+  border: 1px solid var(--border-strong); border-radius: var(--r-pill);
+  background: var(--bg-surface); color: var(--text-primary);
+  font: inherit; cursor: pointer;
+}
+.select:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.select-arrow { position: absolute; right: var(--sp-3); top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-secondary); }
+```
+
+### 11.2 多维筛选：`popover` + `@starting-style`（需补全键盘与 ARIA）
 
 ```html
 <!-- 触发按钮 -->
-<button popovertarget="filterMenu" class="filter-pill">筛选 ▾</button>
+<button popovertarget="filterMenu" class="filter-pill" aria-haspopup="listbox" aria-expanded="false">筛选 ▾</button>
 <!-- 原生浮层：Top Layer，永不被 z-index 遮挡，点击外部自动关闭 -->
-<div id="filterMenu" popover="auto" class="filter-pop">
-  <button class="filter-opt">全部</button>
-  <button class="filter-opt">进行中</button>
-  <button class="filter-opt">已结束</button>
+<div id="filterMenu" popover="auto" class="filter-pop" role="listbox" aria-label="状态筛选">
+  <button class="filter-opt" role="option" aria-selected="true">全部</button>
+  <button class="filter-opt" role="option" aria-selected="false">进行中</button>
+  <button class="filter-opt" role="option" aria-selected="false">已结束</button>
 </div>
 ```
 
@@ -428,17 +458,17 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .filter-opt:active { transform: scale(0.98); }
 ```
 
-> 优势：无 `<select>` 双箭头、无 JS 弹窗逻辑、Top Layer 自动置顶、点击外部自动关闭、进出场动画纯 CSS。
+> 优势：Top Layer 自动置顶、点击外部自动关闭、进出场动画纯 CSS。**前提**：必须补全 `role="listbox"/"option"`、方向键上下移动焦点、`Enter` 选择、`Escape` 关闭与 `aria-selected` 同步，否则不如用 11.1 的样式化原生 `<select>`。
 
 ---
 
-## 12. 高性能列表与防横向跳动（v2.0）
+## 12. 高性能列表与防横向跳动（v2.0 / v4.1 修正）
 
 ```css
-/* 万级列表（如 20,540 条番剧）：浏览器自动跳过视口外卡片布局与绘制 */
+/* 仅用于【固定等高】的列表卡片：浏览器自动跳过视口外布局与绘制 */
 .list-card {
   content-visibility: auto;
-  contain-intrinsic-size: auto 104px;
+  contain-intrinsic-size: auto 104px; /* 必须与真实卡片高度一致 */
 }
 
 /* 滚动条常驻槽位：筛选后列表变短也不产生 8px 横向跳动（零 CLS） */
@@ -447,4 +477,4 @@ html { scrollbar-gutter: stable; }
 /* 配合长列表回顶与吸顶栏（见 8b）使用 */
 ```
 
-> `content-visibility: auto` 是零 JS 的"准虚拟滚动"；`contain-intrinsic-size` 必须与卡片实际高度接近，否则滚动条会跳动。
+> **v4.1 警告**：`content-visibility: auto` 若用于**高度不固定**的卡片流（如瀑布流），估算高度偏差会导致滚动位置恢复（`[A03]`）失准。此类场景改用**分批增量渲染**：每批 40 条 + `IntersectionObserver` 触底追加（见 `stack-guardrails.md`）。

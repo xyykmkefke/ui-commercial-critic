@@ -17,14 +17,56 @@
  *   node bin/probe.mjs file:///path/to/index.html --out ./audit
  */
 
-import { resolve, join, basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve, join, basename, dirname, extname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { mkdir, writeFile, stat, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import process from 'node:process';
+import { exploreStates } from './crawler.mjs';
 
-const VERSION = '2.0.0';
+const VERSION = '4.1.0';
 const DEFAULT_OUT = './.ui-audit';
 const NAV_TIMEOUT = 30_000;
+const FIXED_TIME = new Date('2026-06-15T12:00:00.000Z');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
+  '.woff': 'font/woff', '.ttf': 'font/ttf', '.map': 'application/json', '.txt': 'text/plain; charset=utf-8',
+};
+
+/**
+ * 零依赖静态服务器：v4.1 起本地目标不再用 file://（避免 indexedDB/模块/安全策略受限）。
+ * 返回 { url, close }；调用方在结束后 close()。
+ */
+async function startStaticServer(localPath) {
+  const st = await stat(localPath);
+  const isDir = st.isDirectory();
+  const root = isDir ? localPath : dirname(localPath);
+  const entry = isDir ? 'index.html' : basename(localPath);
+  const server = createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      let rel = decodeURIComponent(u.pathname);
+      if (rel === '/' || rel === '') rel = '/' + entry;
+      const fp = resolve(join(root, '.' + rel));
+      if (!fp.startsWith(resolve(root))) { res.writeHead(403); res.end('forbidden'); return; }
+      const data = await readFile(fp);
+      res.writeHead(200, { 'Content-Type': MIME[extname(fp).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.end(data);
+    } catch (_) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+    }
+  });
+  await new Promise((res, rej) => { server.once('error', rej); server.listen(0, '127.0.0.1', res); });
+  const port = server.address().port;
+  const url = `http://127.0.0.1:${port}/${entry ? encodeURIComponent(entry) : ''}`;
+  return { url, close: () => new Promise((r) => server.close(r)) };
+}
 
 const VIEWPORTS = [
   { key: '02-mobile-390', label: 'mobile-390', width: 390, height: 844, dpr: 2, isMobile: true, hasTouch: true },
@@ -43,29 +85,33 @@ function printHelp() {
   node bin/probe.mjs <URL> [options]
 
 参数:
-  <URL>                 目标地址，支持 http(s):// 与 file://；也可传本地文件路径
+  <URL>                 目标地址，支持 http(s)://、本地文件路径或目录
+                        本地目标会自动启动临时静态 http 服务（不再直接用 file://）
                         例: http://localhost:4173/#/live
-                        例: file:///home/me/project/index.html
+                        例: ./dist  （目录，自动挂载并打开 index.html）
 
 选项:
   -o, --out <dir>       输出目录，默认 ./.ui-audit
   -t, --timeout <ms>    单次导航超时，默认 ${NAV_TIMEOUT}ms
   -e, --executable <path> 自定义 Chromium 可执行文件（默认用 Playwright 自带）
-  --save-baseline         将本次结果同时存为 .ui-audit/baseline/（重构前基准）
+  --project-dir <path>   目标项目源码目录（记录到 telemetry.meta，供静态审计对照）
+  --save-baseline         将本次结果存为 .ui-audit/baseline/（含 network.har 录制）
   --verify                重构后验收：存至 after/，对比 baseline 生成 delta.json
   -h, --help              显示本帮助
   -v, --version           显示版本
 
 输出文件 (写入 <out>):
   01-cold-start.png               domcontentloaded 瞬间首帧（抓冷启动空状态闪烁）
-  02-mobile-390.png / -full.png   390×844 首屏 / 完整页
+  02-mobile-390.png / -full.png   390×844 首屏 / 完整页（动画定格 + 时钟暂停）
   02b-mobile-som.png              Set-of-Mark 数字角标锚定图（缺陷引用 [SoM #N]）
   03-narrow-320.png / -full.png   320×568 首屏 / 完整页
   04-desktop-1440.png / -full.png 1440×900 首屏 / 完整页
-  05-stress-overflow-fallback.png 超长文本 + 无图降级压测
-  06-stress-empty.png             空状态压测
-  telemetry.json                  结构化指标（含 somMap/axe/apca/遮挡/TBT）
-  --verify 时追加: after/telemetry.json, delta.json, verify-comparison.png
+  05-stress-zoom150.png           系统字体 150% 放大压测
+  06-stress-overflow.png          超长文本 + 无图 + 2000 条克隆压测
+  07-stress-empty.png             空状态压测
+  state-{n}.png                   状态空间漫游中每个新 UI 状态的截图
+  telemetry.json                  结构化指标（含 gateMetrics/somMap/axe/apca/aesthetics/pipeline/ergonomics/crawl）
+  --verify 时追加: after/telemetry.json, delta.json, verify-side-by-side.png, verify-diff.png
 `);
 }
 
@@ -80,6 +126,7 @@ function parseArgs(argv) {
     else if (a === '-e' || a === '--executable') opts.executable = argv[++i];
     else if (a === '--save-baseline') opts.saveBaseline = true;
     else if (a === '--verify') opts.verify = true;
+    else if (a === '--project-dir') opts.projectDir = argv[++i];
     else if (a.startsWith('-')) throw new Error(`未知选项: ${a}`);
     else if (!opts.url) opts.url = a;
   }
@@ -90,6 +137,27 @@ function normalizeUrl(raw) {
   if (!raw) throw new Error('缺少目标 URL');
   if (/^[a-z]+:\/\//i.test(raw)) return raw;
   return pathToFileURL(resolve(raw)).href;
+}
+
+/**
+ * v4.1：本地路径/目录/file:// 一律转成临时 http 服务地址（不再直接跑 file://）。
+ * 远程 http(s) 原样返回。返回 { target, close }。
+ */
+async function resolveTarget(raw) {
+  if (/^https?:\/\//i.test(raw)) return { target: raw, close: async () => {} };
+  let localPath = raw;
+  if (/^file:\/\//i.test(raw)) {
+    try { localPath = fileURLToPath(raw); } catch (_) { /* 保留原值 */ }
+  } else {
+    localPath = resolve(raw);
+  }
+  try {
+    const srv = await startStaticServer(localPath);
+    return { target: srv.url, close: srv.close };
+  } catch (e) {
+    // 本地文件不存在时回退原 URL，让后续导航报明确错误
+    return { target: /^[a-z]+:\/\//i.test(raw) ? raw : normalizeUrl(raw), close: async () => {} };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -535,10 +603,12 @@ function collectApca() {
   }
   function effectiveBg(el) {
     const layers = [];
-    let cur = el, gradient = false;
+    let cur = el, complex = false;
     while (cur && cur.nodeType === 1) {
       const cs = getComputedStyle(cur);
-      if (cs.backgroundImage && cs.backgroundImage !== 'none' && /gradient/i.test(cs.backgroundImage)) gradient = true;
+      // v4.1：渐变 / 背景图 / backdrop-filter 一律视为复杂背景，跳过数值硬报错
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') complex = true;
+      if (cs.backdropFilter && cs.backdropFilter !== 'none') complex = true;
       const c = parseColor(cs.backgroundColor);
       if (c && c[3] > 0) layers.push(c);
       cur = cur.parentElement;
@@ -546,10 +616,10 @@ function collectApca() {
     const body = parseColor(getComputedStyle(document.body).backgroundColor);
     let base = body && body[3] >= 1 ? body : [255, 255, 255, 1];
     for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base);
-    return { rgb: base, gradient };
+    return { rgb: base, complex };
   }
 
-  const result = { checked: 0, belowThreshold: 0, gradientManualReview: 0, samples: [] };
+  const result = { checked: 0, belowThreshold: 0, gradientManualReview: 0, complexBackground: 0, samples: [], complexSamples: [] };
   for (const el of document.querySelectorAll('body *')) {
     if (el.children.length > 0) continue;
     const txt = (el.textContent || '').trim();
@@ -560,13 +630,18 @@ function collectApca() {
     if (r.width === 0 || r.height === 0) continue;
     const fg = parseColor(cs.color);
     if (!fg) continue;
-    const { rgb: bg, gradient } = effectiveBg(el);
+    const { rgb: bg, complex } = effectiveBg(el);
     const lc = apcaLc(over(fg, bg), bg);
     const fs = parseFloat(cs.fontSize) || 14;
     const bold = parseInt(cs.fontWeight, 10) >= 700;
     const threshold = fs >= 24 || (fs >= 18.66 && bold) ? 45 : fs >= 18 ? 60 : 75;
     result.checked++;
-    if (gradient) { result.gradientManualReview++; continue; }
+    if (complex) {
+      result.complexBackground++;
+      result.gradientManualReview++;
+      if (result.complexSamples.length < 8) result.complexSamples.push({ text: txt.slice(0, 30), lc, note: '复杂背景(渐变/图片/backdrop-filter)，需人工复核' });
+      continue;
+    }
     if (Math.abs(lc) < threshold) {
       result.belowThreshold++;
       if (result.samples.length < 12) {
@@ -583,12 +658,334 @@ function collectApca() {
 }
 
 /* ------------------------------------------------------------------ */
+/* v4.0：光学对齐 / 微排印 / 人机工学（热区拥挤、阅读顺序）               */
+/* ------------------------------------------------------------------ */
+
+function collectOpticalAndErgonomics() {
+  function pathOf(el) {
+    let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+    if (el.id) seg += '#' + el.id;
+    else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+    return seg;
+  }
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+  };
+
+  // 1) 图标-文字垂直光学偏移（>1.5px 判未对齐）
+  const iconTextMisalignments = [];
+  for (const el of document.querySelectorAll('button, a, [role="button"], [class*="badge"], [class*="pill"], [class*="chip"], [class*="btn"]')) {
+    if (!visible(el)) continue;
+    const svg = el.querySelector('svg');
+    if (!svg) continue;
+    let textRect = null, textContent = '';
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3 && n.textContent.trim()) {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        const rr = range.getBoundingClientRect();
+        if (rr.width > 0 && rr.height > 0) { textRect = rr; textContent = n.textContent.trim(); break; }
+      }
+    }
+    if (!textRect) continue;
+    const sr = svg.getBoundingClientRect();
+    if (sr.width === 0 || sr.height === 0) continue;
+    const iconCenterY = sr.top + sr.height / 2;
+    const textCenterY = textRect.top + textRect.height / 2;
+    const diff = Math.abs(iconCenterY - textCenterY);
+    if (diff > 1.5) {
+      iconTextMisalignments.push({
+        selector: pathOf(el), text: textContent.slice(0, 24),
+        offsetPx: +diff.toFixed(1), iconCenterY: +iconCenterY.toFixed(1), textCenterY: +textCenterY.toFixed(1),
+      });
+    }
+  }
+
+  // 2) 阅读行宽超标（估算字符数 > 75ch）
+  const excessiveLineMeasures = [];
+  for (const el of document.querySelectorAll('p, [class*="desc"], [class*="summary"], [class*="excerpt"], [class*="abstract"]')) {
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0) continue;
+    const fs = parseFloat(getComputedStyle(el).fontSize) || 16;
+    const ch = r.width / (fs * 0.5);
+    if (ch > 75) excessiveLineMeasures.push({ selector: pathOf(el), estChars: Math.round(ch), width: Math.round(r.width), fontSize: fs });
+  }
+
+  // 3) 字号梯度熵
+  const sizes = new Set();
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.children.length === 0 && (el.textContent || '').trim()) {
+      const fs = parseFloat(getComputedStyle(el).fontSize);
+      if (fs) sizes.add(fs);
+    }
+  }
+  const distinctFontSizes = sizes.size;
+
+  // 4) 热区拥挤度（相邻可点击元素边缘间距 < 8px）
+  const clickables = Array.from(document.querySelectorAll('button, a, input, select, [role="button"]')).filter(visible);
+  const crowdedTouchTargets = [];
+  for (let i = 0; i < clickables.length; i++) {
+    for (let j = i + 1; j < clickables.length; j++) {
+      const a = clickables[i], b = clickables[j];
+      if (a.contains(b) || b.contains(a)) continue;
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      const dx = Math.max(0, Math.max(ra.left - rb.right, rb.left - ra.right));
+      const dy = Math.max(0, Math.max(ra.top - rb.bottom, rb.top - ra.bottom));
+      const gap = Math.max(dx, dy);
+      if (gap < 8) {
+        crowdedTouchTargets.push({
+          a: `${pathOf(a)}:${(a.textContent || a.getAttribute('aria-label') || '').trim().slice(0, 12)}`,
+          b: `${pathOf(b)}:${(b.textContent || b.getAttribute('aria-label') || '').trim().slice(0, 12)}`,
+          gapPx: +gap.toFixed(1),
+        });
+      }
+    }
+  }
+
+  // 5) 视觉流与 DOM 顺序撕裂（Tab 顺序 vs 屏幕坐标，容差 12px）
+  const focusables = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(visible);
+  let readingOrderViolations = 0;
+  const readingOrderSamples = [];
+  for (let i = 1; i < focusables.length; i++) {
+    const a = focusables[i - 1].getBoundingClientRect(), b = focusables[i].getBoundingClientRect();
+    const sameRow = Math.abs(a.top - b.top) <= 12;
+    const wrong = sameRow ? (b.left < a.left - 12) : (b.top < a.top - 12);
+    if (wrong) {
+      readingOrderViolations++;
+      if (readingOrderSamples.length < 6) readingOrderSamples.push({ prev: pathOf(focusables[i - 1]), next: pathOf(focusables[i]) });
+    }
+  }
+
+  // 6) 内联文本链接小热区（软警告项）
+  let inlineLinkSmall = 0;
+  for (const a of document.querySelectorAll('a[href]')) {
+    const cs = getComputedStyle(a);
+    if (cs.display === 'inline') {
+      const r = a.getBoundingClientRect();
+      if (r.height < 44) inlineLinkSmall++;
+    }
+  }
+
+  return {
+    iconTextMisalignments: iconTextMisalignments.slice(0, 12),
+    iconTextMisalignCount: iconTextMisalignments.length,
+    excessiveLineMeasures: excessiveLineMeasures.slice(0, 8),
+    excessiveLineMeasureCount: excessiveLineMeasures.length,
+    distinctFontSizes,
+    distinctFontSizesFlag: distinctFontSizes > 5,
+    crowdedTouchTargets: crowdedTouchTargets.slice(0, 12),
+    crowdedTouchTargetCount: crowdedTouchTargets.length,
+    readingOrderViolations,
+    readingOrderSamples,
+    inlineLinkSmall,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* v3.0：计算美学量化 / 渲染管线审计 / 存储契约                          */
+/* ------------------------------------------------------------------ */
+
+/** 计算美学：格式塔接近性比率、垂直对齐轴数、视口留白率。 */
+function collectAesthetics() {
+  function pathOf(el) {
+    let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+    if (el.id) seg += '#' + el.id;
+    else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+    return seg;
+  }
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+  };
+
+  // ---- 1) 格式塔接近性比率 R_prox = d_outer / d_inner ----
+  let bestGroup = null;
+  for (const parent of document.querySelectorAll('body *')) {
+    const kids = Array.from(parent.children).filter(visible);
+    if (kids.length < 3) continue;
+    const sig = (el) => el.tagName.toLowerCase() + '|' + (typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '');
+    const groups = {};
+    for (const k of kids) { const s = sig(k); (groups[s] = groups[s] || []).push(k); }
+    for (const [s, arr] of Object.entries(groups)) {
+      if (arr.length < 3) continue;
+      const inView = arr.filter((el) => { const r = el.getBoundingClientRect(); return r.top < vh && r.bottom > 0; });
+      if (inView.length < 3) continue;
+      if (!bestGroup || inView.length > bestGroup.items.length) bestGroup = { sig: s, items: inView };
+    }
+  }
+  let dInner = 0, dOuter = 0, proxRatio = null, proxFlag = null;
+  if (bestGroup) {
+    const items = bestGroup.items;
+    const outerGaps = [];
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1].getBoundingClientRect(), b = items[i].getBoundingClientRect();
+      const vert = Math.abs(a.left - b.left) < 4;
+      const gap = vert ? b.top - a.bottom : b.left - a.right;
+      if (gap >= 0 && gap < 200) outerGaps.push(gap);
+    }
+    dOuter = outerGaps.length ? outerGaps.reduce((s, x) => s + x, 0) / outerGaps.length : 0;
+    const innerGaps = [];
+    for (const item of items) {
+      const kids = Array.from(item.children).filter(visible).map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      for (let i = 1; i < kids.length; i++) {
+        const gap = kids[i].top - kids[i - 1].bottom;
+        if (gap >= 0 && gap < 100) innerGaps.push(gap);
+      }
+    }
+    dInner = innerGaps.length ? innerGaps.reduce((s, x) => s + x, 0) / innerGaps.length : 0;
+    if (dInner > 0) {
+      proxRatio = +(dOuter / dInner).toFixed(2);
+      proxFlag = proxRatio < 1.75;
+    }
+  }
+
+  // ---- 2) 垂直对齐轴熵值 ----
+  const lefts = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 16 || r.height <= 16) continue;
+    if (r.top > vh || r.bottom < 0) continue;
+    if (!visible(el)) continue;
+    lefts.push(r.left);
+  }
+  lefts.sort((a, b) => a - b);
+  const axes = [];
+  for (const x of lefts) {
+    const last = axes[axes.length - 1];
+    if (!last || Math.abs(x - last.center) > 2) axes.push({ center: x, count: 1 });
+    else { last.center = (last.center * last.count + x) / (last.count + 1); last.count++; }
+  }
+  const majorAxes = axes.filter((a) => a.count >= 2).length;
+
+  // ---- 3) 视口留白率 ----
+  const step = 16;
+  let total = 0, whitespace = 0;
+  const bodyBg = getComputedStyle(document.body).backgroundColor || 'rgba(0, 0, 0, 0)';
+  for (let y = 8; y < vh; y += step) {
+    for (let x = 8; x < vw; x += step) {
+      total++;
+      const el = document.elementFromPoint(x, y);
+      if (!el) { whitespace++; continue; }
+      const tag = el.tagName.toLowerCase();
+      const cs = getComputedStyle(el);
+      const isInk = ['img', 'svg', 'canvas', 'video', 'input', 'button', 'select', 'textarea', 'a'].includes(tag)
+        || ((el.textContent || '').trim().length > 0 && el.children.length === 0)
+        || (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== bodyBg);
+      if (!isInk) whitespace++;
+    }
+  }
+  const whitespaceRatio = total ? +(whitespace / total).toFixed(3) : null;
+
+  return {
+    gestaltProximityRatio: proxRatio,
+    dInner: +dInner.toFixed(1),
+    dOuter: +dOuter.toFixed(1),
+    proximityFlag: proxFlag,
+    proximityGroup: bestGroup ? bestGroup.sig : null,
+    alignmentAxesCount: majorAxes,
+    alignmentRagged: majorAxes > 10,
+    whitespaceRatio,
+    whitespaceFlag: whitespaceRatio !== null && whitespaceRatio < 0.32,
+  };
+}
+
+/** 渲染管线与 CSS 架构审计：非合成层过渡、z-index 战争、硬编码色值。 */
+function collectPipelineAudit() {
+  function pathOf(el) {
+    let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+    if (el.id) seg += '#' + el.id;
+    else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+    return seg;
+  }
+  const layoutProps = new Set(['all', 'width', 'height', 'top', 'left', 'right', 'bottom', 'margin', 'padding']);
+
+  // 1) 非合成层过渡（对布局属性做动画会触发高频重排）
+  const badTransitions = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const cs = getComputedStyle(el);
+    const props = (cs.transitionProperty || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const bad = props.filter((p) => layoutProps.has(p));
+    if (bad.length) badTransitions.push({ selector: pathOf(el), properties: bad });
+  }
+  let ruleBadTransitions = 0;
+  try {
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        if (!rule.style) continue;
+        const tp = rule.style.transitionProperty || '';
+        const t = rule.style.transition || '';
+        const text = tp + ' ' + t;
+        if (/(^|[\s,])(all|width|height|top|left|margin|padding)([\s,]|$)/i.test(text) && /transition/i.test(rule.style.cssText)) ruleBadTransitions++;
+      }
+    }
+  } catch (_) { /* 跨域样式表忽略 */ }
+
+  // 2) z-index 战争：硬编码 z-index > 100
+  const zWars = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const z = parseInt(getComputedStyle(el).zIndex, 10);
+    if (!Number.isNaN(z) && z > 100) zWars.push({ selector: pathOf(el), zIndex: z });
+  }
+
+  // 3) 硬编码色值（未绑定 var(--*) 的裸写 HEX/RGB/HSL，排除 :root 定义块）
+  const colorRe = /#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)/g;
+  let hardcoded = 0;
+  const samples = [];
+  try {
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        if (!rule.style || !rule.selectorText) continue;
+        if (/:root/.test(rule.selectorText)) continue;
+        const matches = (rule.style.cssText || '').match(colorRe) || [];
+        if (matches.length) {
+          hardcoded += matches.length;
+          if (samples.length < 8) samples.push({ selector: rule.selectorText.slice(0, 50), colors: matches.slice(0, 4) });
+        }
+      }
+    }
+  } catch (_) { /* 跨域样式表忽略 */ }
+  for (const el of document.querySelectorAll('[style]')) {
+    const matches = (el.getAttribute('style') || '').match(colorRe) || [];
+    if (matches.length) {
+      hardcoded += matches.length;
+      if (samples.length < 8) samples.push({ selector: pathOf(el), colors: matches.slice(0, 4), inline: true });
+    }
+  }
+
+  return {
+    nonCompositedTransitions: { count: badTransitions.length, ruleCount: ruleBadTransitions, samples: badTransitions.slice(0, 10) },
+    zIndexWars: { count: zWars.length, samples: zWars.slice(0, 10) },
+    hardcodedColors: { count: hardcoded, samples },
+  };
+}
+
+/** 存储契约：localStorage 键名 + IndexedDB 数据库名（用于 --verify 比对是否丢失）。 */
+async function collectStorageKeys() {
+  let ls = [];
+  try { ls = Object.keys(localStorage); } catch (_) { /* 忽略 */ }
+  let dbs = [];
+  try {
+    if (indexedDB.databases) {
+      const list = await indexedDB.databases();
+      dbs = list.map((d) => d.name).filter(Boolean);
+    }
+  } catch (_) { /* 忽略 */ }
+  return { localStorageKeys: ls, indexedDB: dbs };
+}
+
+/* ------------------------------------------------------------------ */
 /* 内存压测：超长文本 / 无图降级 / 空状态（不改源码，测完还原）            */
 /* ------------------------------------------------------------------ */
 
-function applyOverflowStress() {
+function applyOverflowStress(opts) {
+  const cloneTo = opts && opts.cloneTo ? opts.cloneTo : 0;
   const LONG = '这是一个用于压力测试的超长中英文混合标题SuperLongStressText用于验证截断与换行兜底机制是否撑破卡片布局边界';
-  const store = { titles: [], images: [] };
+  const store = { titles: [], images: [], list: null };
 
   const titleCandidates = Array.from(document.querySelectorAll('h1, h2, h3, [class*="title"], [class*="name"], [class*="name"] span'));
   for (const el of titleCandidates.slice(0, 20)) {
@@ -598,6 +995,24 @@ function applyOverflowStress() {
   for (const img of Array.from(document.querySelectorAll('img')).slice(0, 20)) {
     store.images.push({ el: img, src: img.getAttribute('src') });
     img.setAttribute('src', '__ui_probe_broken_path__/missing.png');
+  }
+
+  // v4.0：克隆列表项至 2000 条，测主线程 TBT / CLS（验证 content-visibility 与分批渲染）
+  let cloned = 0;
+  if (cloneTo > 0) {
+    const containers = Array.from(document.querySelectorAll('main, [class*="list"], [class*="grid"], [class*="items"], ul, ol'))
+      .filter((el) => el.children.length >= 2);
+    const list = containers.sort((a, b) => b.children.length - a.children.length)[0] || null;
+    if (list) {
+      const originals = Array.from(list.children);
+      store.list = { el: list, count: originals.length };
+      let i = 0;
+      while (list.children.length < cloneTo && i < cloneTo * 2) {
+        const src = originals[i % originals.length];
+        list.appendChild(src.cloneNode(true));
+        i++; cloned++;
+      }
+    }
   }
   window.__uiStressStore = store;
 
@@ -624,6 +1039,7 @@ function applyOverflowStress() {
     titlesOverflowing: clamp.filter((c) => c.broken).length,
     imagesBroken: imgFallback.filter((i) => i.complete && i.naturalWidth === 0).length,
     imagesWithFallback: imgFallback.filter((i) => i.hasOnerror || i.cssBackground).length,
+    clonedCount: cloned,
     samples: { clamp: clamp.slice(0, 6), images: imgFallback.slice(0, 6) },
   };
 }
@@ -633,6 +1049,10 @@ function restoreOverflowStress() {
   if (!s) return;
   for (const { el, html } of s.titles) el.innerHTML = html;
   for (const { el, src } of s.images) { if (src === null) el.removeAttribute('src'); else el.setAttribute('src', src); }
+  if (s.list && s.list.el) {
+    const kids = Array.from(s.list.el.children);
+    for (let i = s.list.count; i < kids.length; i++) kids[i].remove();
+  }
   delete window.__uiStressStore;
 }
 
@@ -755,6 +1175,59 @@ async function buildComparison(baselineDir, afterDir, outPath, executablePath) {
   finally { if (browser) await browser.close(); }
 }
 
+/** 纯 JS 像素级回归差分（pngjs + pixelmatch），生成洋红高亮差异图。 */
+async function runPixelDiff(baselineDir, afterDir, outDir) {
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const { PNG } = await import('pngjs');
+    const { default: pixelmatch } = await import('pixelmatch');
+    const a = PNG.sync.read(await readFile(join(baselineDir, '02-mobile-390.png')));
+    const b = PNG.sync.read(await readFile(join(afterDir, '02-mobile-390.png')));
+    const w = Math.max(a.width, b.width), h = Math.max(a.height, b.height);
+    const pad = (img) => {
+      if (img.width === w && img.height === h) return img;
+      const out = new PNG({ width: w, height: h });
+      PNG.bitblt(img, out, 0, 0, img.width, img.height, 0, 0);
+      return out;
+    };
+    const A = pad(a), B = pad(b);
+    const diff = new PNG({ width: w, height: h });
+    const diffPixels = pixelmatch(A.data, B.data, diff.data, w, h, { threshold: 0.1, alpha: 0.1, diffColor: [255, 0, 255] });
+    const diffPath = join(outDir, 'verify-diff.png');
+    await writeFile(diffPath, PNG.sync.write(diff));
+    return { pixelDiffPercent: +((diffPixels / (w * h)) * 100).toFixed(2), diffPixels, width: w, height: h, diffPath };
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+/** PWA 离线断网韧性：首次加载后切离线并重载，验证离线壳仍可渲染。 */
+async function measureOffline(browser, target, timeout) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  let offlineResilient = false, detail = '';
+  try {
+    await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
+    try { await page.waitForLoadState('networkidle', { timeout: 4000 }); } catch (_) { /* 忽略 */ }
+    await page.waitForTimeout(300);
+    await ctx.setOffline(true);
+    let reloadOk = true;
+    try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 }); }
+    catch (e) { reloadOk = false; detail = String(e.message || e).slice(0, 120); }
+    if (reloadOk) {
+      await page.waitForTimeout(400);
+      const info = await page.evaluate(() => ({
+        textLen: (document.body.innerText || '').trim().length,
+        hasErrorPage: !!document.querySelector('#main-frame-error, .neterror') || /ERR_INTERNET_DISCONNECTED|ERR_FAILED/i.test(document.body.innerText || ''),
+      }));
+      offlineResilient = !info.hasErrorPage && info.textLen > 20;
+      detail = `textLen=${info.textLen}, errorPage=${info.hasErrorPage}`;
+    }
+  } catch (e) { detail = String(e.message || e).slice(0, 120); }
+  try { await ctx.close(); } catch (_) { /* 忽略 */ }
+  return { offlineResilient, detail };
+}
+
 async function main() {
   let opts;
   try {
@@ -771,9 +1244,12 @@ async function main() {
     process.exit(1);
   }
 
-  let target;
-  try { target = normalizeUrl(opts.url); }
-  catch (err) { process.stderr.write(`[ui-probe] URL 解析失败: ${err.message}\n`); process.exit(1); }
+  let target, serverClose = async () => {};
+  try {
+    const resolved = await resolveTarget(opts.url);
+    target = resolved.target;
+    serverClose = resolved.close;
+  } catch (err) { process.stderr.write(`[ui-probe] 目标解析失败: ${err.message}\n`); process.exit(1); }
 
   let chromium;
   try {
@@ -788,6 +1264,7 @@ async function main() {
   const shots = [];
   const perViewport = {};
   let browser;
+  let offline = null;
 
   try {
     browser = await chromium.launch({ headless: true, executablePath: opts.executable || undefined });
@@ -798,6 +1275,7 @@ async function main() {
       deviceScaleFactor: 2,
       isMobile: true,
       hasTouch: true,
+      serviceWorkers: 'block',
     });
     await coldCtx.addInitScript(installObservers);
     const coldPage = await coldCtx.newPage();
@@ -817,16 +1295,41 @@ async function main() {
         deviceScaleFactor: vp.dpr,
         isMobile: vp.isMobile,
         hasTouch: vp.hasTouch,
+        serviceWorkers: 'block',
       });
       await ctx.addInitScript(installObservers);
       const page = await ctx.newPage();
       try {
+        // v4.1：Playwright 原生 clock，仅在截图瞬间暂停，避免冻结防抖/时间戳
+        try { await page.clock.install({ time: FIXED_TIME }); } catch (_) { /* 旧版本忽略 */ }
+
+        // v4.0 HAR 录制/回放（仅移动端主视口；本地静态服务同样适用）
+        const harPath = join(outDir, 'baseline', 'network.har');
+        if (vp.key === '02-mobile-390') {
+          try {
+            if (opts.saveBaseline) {
+              await mkdir(dirname(harPath), { recursive: true });
+              await page.routeFromHAR(harPath, { update: true, notFound: 'fallback' });
+            } else if (opts.verify) {
+              try { await stat(harPath); await page.routeFromHAR(harPath, { notFound: 'fallback' }); } catch (_) { /* 无 HAR 跳过 */ }
+            }
+          } catch (_) { /* HAR 不可用时不影响主流程 */ }
+        }
+
         await page.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
         try { await page.waitForLoadState('networkidle', { timeout: 6000 }); } catch (_) { /* 长连接应用忽略 */ }
         await page.evaluate(() => document.fonts && document.fonts.ready);
         await page.waitForTimeout(500); // 等待渲染稳定
 
+        // v4.0：截图前定格动画 + 暂停时钟，消除 VRT 时间/动画噪音
+        try { await page.clock.pauseAt(new Date('2026-06-15T12:00:05.000Z')); } catch (_) { /* 忽略 */ }
+        let freezeHandle = null;
+        try {
+          freezeHandle = await page.addStyleTag({ content: '*{animation-play-state:paused !important;transition:none !important;caret-color:transparent !important;}' });
+        } catch (_) { /* 忽略 */ }
         await page.screenshot({ path: join(outDir, `${vp.key}.png`) });
+        if (freezeHandle) { try { await freezeHandle.evaluate((el) => el.remove()); } catch (_) { /* 忽略 */ } }
+        try { await page.clock.resume(); } catch (_) { /* 忽略 */ }
         await page.screenshot({ path: join(outDir, `${vp.key}-full.png`), fullPage: true });
         shots.push(`${vp.key}.png`, `${vp.key}-full.png`);
 
@@ -855,8 +1358,8 @@ async function main() {
         });
         perf.interactionPaintMs = await measureInteractionPaint(page);
 
-        // v2.0：SoM 角标图 + 深度几何 + APCA（仅主移动端视口）
-        let somMap = null, deep = null, apca = null, axe = null;
+        // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
+        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null;
         if (vp.key === '02-mobile-390') {
           const som = await page.evaluate(buildSoM);
           await page.screenshot({ path: join(outDir, '02b-mobile-som.png') });
@@ -866,37 +1369,115 @@ async function main() {
           deep = await page.evaluate(collectDeepGeometry);
           apca = await page.evaluate(collectApca);
           axe = await runAxe(page);
+          aesthetics = await page.evaluate(collectAesthetics);
+          pipeline = await page.evaluate(collectPipelineAudit);
+          ergonomics = await page.evaluate(collectOpticalAndErgonomics);
+          storageKeys = await page.evaluate(collectStorageKeys);
+          // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
+          try {
+            crawl = await exploreStates(page, { outDir, target, maxClicks: 6 });
+            for (const st of crawl.states) if (st.screenshot) shots.push(st.screenshot);
+          } catch (err) {
+            crawl = { error: err.message };
+          }
+          // 漫游后回到基准态，供后续内存压测使用
+          try {
+            await page.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+            await page.waitForTimeout(300);
+          } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl };
 
-        // ---- 4. 内存破坏性压测（仅主移动端视口执行，避免重复）----
+        // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
-          const overflow = await page.evaluate(applyOverflowStress);
-          await page.screenshot({ path: join(outDir, '05-stress-overflow-fallback.png'), fullPage: false });
-          shots.push('05-stress-overflow-fallback.png');
-          await page.evaluate(restoreOverflowStress);
+          // 4a. 系统字体 150% 放大（html font-size 24px），验证 rem 弹性与溢出
+          await page.evaluate(() => {
+            const s = document.createElement('style'); s.id = '__ui_zoom';
+            s.textContent = 'html { font-size: 24px !important; }';
+            document.head.appendChild(s);
+          });
+          await page.waitForTimeout(350);
+          const zoom150 = await page.evaluate(() => ({
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          await page.screenshot({ path: join(outDir, '05-stress-zoom150.png'), fullPage: false });
+          shots.push('05-stress-zoom150.png');
+          await page.evaluate(() => { const s = document.getElementById('__ui_zoom'); if (s) s.remove(); });
+          await page.waitForTimeout(150);
 
+          // 4b. 超长文本 + 失效图片 + 克隆至 2000 条，测 TBT/CLS
+          const tbtBefore = await page.evaluate(() => {
+            const S = window.__uiAudit || { longTasks: [], cls: 0 };
+            return { tbt: Math.round(S.longTasks.reduce((s, t) => s + Math.max(0, t.duration - 50), 0)), cls: +S.cls.toFixed(4) };
+          });
+          const overflow = await page.evaluate(applyOverflowStress, { cloneTo: 2000 });
+          await page.waitForTimeout(500);
+          const tbtAfter = await page.evaluate(() => {
+            const S = window.__uiAudit || { longTasks: [], cls: 0 };
+            return { tbt: Math.round(S.longTasks.reduce((s, t) => s + Math.max(0, t.duration - 50), 0)), cls: +S.cls.toFixed(4) };
+          });
+          await page.screenshot({ path: join(outDir, '06-stress-overflow.png'), fullPage: false });
+          shots.push('06-stress-overflow.png');
+          await page.evaluate(restoreOverflowStress);
+          await page.waitForTimeout(150);
+
+          // 4c. 空状态
           const empty = await page.evaluate(applyEmptyStress);
-          await page.screenshot({ path: join(outDir, '06-stress-empty.png'), fullPage: false });
-          shots.push('06-stress-empty.png');
+          await page.screenshot({ path: join(outDir, '07-stress-empty.png'), fullPage: false });
+          shots.push('07-stress-empty.png');
           await page.evaluate(restoreEmptyStress);
-          perViewport[vp.label].stress = { overflow, empty };
+          perViewport[vp.label].stress = {
+            zoom150,
+            overflow: { ...overflow, tbtDeltaMs: Math.max(0, tbtAfter.tbt - tbtBefore.tbt), tbtMs: tbtAfter.tbt, clsAfter: tbtAfter.cls },
+            empty,
+          };
         }
       } catch (err) {
         process.stderr.write(`[ui-probe] ${vp.label} 采集失败: ${err.message}\n`);
       }
       await ctx.close();
     }
+
+    // ---- 4d. PWA 离线断网韧性 ----
+    try { offline = await measureOffline(browser, target, opts.timeout); }
+    catch (err) { offline = { offlineResilient: false, detail: err.message }; }
   } finally {
     if (browser) await browser.close();
+    try { await serverClose(); } catch (_) { /* 忽略 */ }
   }
 
   const primary = perViewport['mobile-390'] || Object.values(perViewport)[0] || {};
+
+  // ---- v4.1：门禁归一化指标（gatekeeper 直接读取）----
+  const anyOverflow = Object.values(perViewport).some((p) => p.dom && p.dom.overflow && p.dom.overflow.horizontalOverflow)
+    || (primary.stress && primary.stress.zoom150 ? primary.stress.zoom150.overflow : false);
+  const gateMetrics = {
+    hasHorizontalOverflow: !!anyOverflow,
+    smallTouchTargets: primary.dom && primary.dom.touchTargets ? primary.dom.touchTargets.under44 : null,
+    crowdedTouchTargets: primary.ergonomics ? primary.ergonomics.crowdedTouchTargetCount : null,
+    occludedTargets: primary.deep ? primary.deep.occludedTargets.length : null,
+    apcaViolations: primary.apca ? primary.apca.belowThreshold : null,
+    complexBackground: primary.apca ? primary.apca.complexBackground : null,
+    gestaltProximityRatio: primary.aesthetics ? primary.aesthetics.gestaltProximityRatio : null,
+    alignmentAxesCount: primary.aesthetics ? primary.aesthetics.alignmentAxesCount : null,
+    whitespaceRatio: primary.aesthetics ? primary.aesthetics.whitespaceRatio : null,
+    inlineLinkSmall: primary.ergonomics ? primary.ergonomics.inlineLinkSmall : null,
+    readingOrderViolations: primary.ergonomics ? primary.ergonomics.readingOrderViolations : null,
+    iconTextMisalignCount: primary.ergonomics ? primary.ergonomics.iconTextMisalignCount : null,
+    tbtMs: primary.perf && primary.perf.tbt ? primary.perf.tbt.value : null,
+    cls: primary.perf && primary.perf.cls ? primary.perf.cls.value : null,
+    offlineResilient: offline ? offline.offlineResilient : null,
+    consoleErrors: primary.crawl && primary.crawl.consoleErrors ? primary.crawl.consoleErrors.length : 0,
+  };
+
   const telemetry = {
     meta: {
       tool: 'ui-probe',
       version: VERSION,
       target,
+      projectDir: opts.projectDir || null,
       generatedAt: new Date().toISOString(),
       outputDir: outDir,
       screenshots: shots,
@@ -910,8 +1491,15 @@ async function main() {
     deep: primary.deep || null,
     apca: primary.apca || null,
     axe: primary.axe || null,
+    aesthetics: primary.aesthetics || null,
+    pipeline: primary.pipeline || null,
+    ergonomics: primary.ergonomics || null,
+    storageKeys: primary.storageKeys || null,
+    crawl: primary.crawl || null,
+    offline: offline || null,
+    gateMetrics,
     perViewport,
-    verdicts: buildVerdicts(primary),
+    verdicts: buildVerdicts(primary, offline),
   };
 
   const telemetryPath = join(outDir, 'telemetry.json');
@@ -942,6 +1530,25 @@ async function main() {
     let baselineT = null;
     try { baselineT = JSON.parse(await readFile(join(baselineDir, 'telemetry.json'), 'utf8')); }
     catch (_) { /* 无基准 */ }
+
+    // v3.0 像素级回归差分
+    const pixelDiff = await runPixelDiff(baselineDir, afterDir, outDir);
+    if (pixelDiff && !pixelDiff.error) {
+      process.stdout.write(`[ui-probe] 像素差分: ${pixelDiff.pixelDiffPercent}% 变更 → ${pixelDiff.diffPath}\n`);
+    } else if (pixelDiff && pixelDiff.error) {
+      process.stdout.write(`[ui-probe] ⚠ 像素差分跳过: ${pixelDiff.error}\n`);
+    }
+
+    // v3.0 存储契约核验
+    const baseKeys = (baselineT && baselineT.storageKeys) || { localStorageKeys: [], indexedDB: [] };
+    const curKeys = telemetry.storageKeys || { localStorageKeys: [], indexedDB: [] };
+    const missingLS = (baseKeys.localStorageKeys || []).filter((k) => !(curKeys.localStorageKeys || []).includes(k));
+    const missingDB = (baseKeys.indexedDB || []).filter((k) => !(curKeys.indexedDB || []).includes(k));
+    const storageKeysIntact = missingLS.length === 0 && missingDB.length === 0;
+    if (baselineT) {
+      process.stdout.write(`[ui-probe] 存储契约: ${storageKeysIntact ? '✓ 键名完整' : '⚠ 丢失 localStorage=' + JSON.stringify(missingLS) + ' indexedDB=' + JSON.stringify(missingDB)}\n`);
+    }
+
     if (baselineT) {
       const before = extractMetrics(baselineT), after = extractMetrics(telemetry);
       const delta = {};
@@ -953,20 +1560,27 @@ async function main() {
       await writeFile(deltaPath, JSON.stringify({
         generatedAt: new Date().toISOString(),
         target,
-        note: '确定性指标前后对比；下降为改善的字段：touchUnder44/topControlPercent/nativeSelect/contrastBelowAA/cls/tbt/axeViolations/apcaBelow/occluded/textOverflow',
+        note: '确定性指标前后对比；下降为改善的字段：touchUnder44/topControlPercent/nativeSelect/contrastBelowAA/cls/tbt/axeViolations/apcaBelow/occluded/textOverflow；pixelDiffPercent 为像素变更率；storageKeysIntact 为存储契约是否完整',
         metrics: delta,
+        pixelDiffPercent: pixelDiff && !pixelDiff.error ? pixelDiff.pixelDiffPercent : null,
+        storageKeysIntact,
+        missingStorageKeys: { localStorage: missingLS, indexedDB: missingDB },
       }, null, 2), 'utf8');
       process.stdout.write(`[ui-probe] 增量报告: ${deltaPath}\n`);
       printDelta(delta);
     } else {
       process.stdout.write('[ui-probe] ⚠ 未找到 baseline/telemetry.json，跳过 delta 计算（先运行 --save-baseline）。\n');
     }
-    const cmp = await buildComparison(baselineDir, afterDir, join(outDir, 'verify-comparison.png'), opts.executable);
-    if (cmp) process.stdout.write(`[ui-probe] 视觉对比图: ${join(outDir, 'verify-comparison.png')}\n`);
+    const sideBySidePath = join(outDir, 'verify-side-by-side.png');
+    const cmp = await buildComparison(baselineDir, afterDir, sideBySidePath, opts.executable);
+    if (cmp) {
+      process.stdout.write(`[ui-probe] 视觉对比图: ${sideBySidePath}\n`);
+      try { const { copyFile } = await import('node:fs/promises'); await copyFile(sideBySidePath, join(outDir, 'verify-comparison.png')); } catch (_) { /* 忽略 */ }
+    }
   }
 }
 
-function buildVerdicts(primary) {
+function buildVerdicts(primary, offline) {
   const v = [];
   const d = primary.dom || {};
   const p = primary.perf || {};
@@ -989,6 +1603,35 @@ function buildVerdicts(primary) {
   if (primary.deep && primary.deep.unhandledTextOverflow.length > 0) v.push({ level: 'P1', code: 'H05', issue: `${primary.deep.unhandledTextOverflow.length} 处文本硬裁剪无省略号/line-clamp` });
   if (p.tbt && p.tbt.value > 200) v.push({ level: 'P1', code: 'A07', issue: `TBT=${p.tbt.value}ms 偏高（>200ms）` });
   if (typeof p.interactionPaintMs === 'number' && p.interactionPaintMs > 100) v.push({ level: 'P1', code: 'A07', issue: `交互帧延迟 ${p.interactionPaintMs}ms（>100ms）` });
+  // v3.0 计算美学 + 管线 + 状态漫游
+  const ae = primary.aesthetics || {};
+  if (ae.proximityFlag) v.push({ level: 'P1', code: 'G05', issue: `格式塔接近性比率 R_prox=${ae.gestaltProximityRatio} < 1.75（卡片内外间距粘连）` });
+  if (ae.alignmentRagged) v.push({ level: 'P1', code: 'G05', issue: `垂直对齐轴 ${ae.alignmentAxesCount} 条 > 10（排版锯齿化）` });
+  if (ae.whitespaceFlag) v.push({ level: 'P1', code: 'G05', issue: `留白率 ${ae.whitespaceRatio} < 0.32（信息过载）` });
+  const pl = primary.pipeline || {};
+  if (pl.nonCompositedTransitions && pl.nonCompositedTransitions.count > 0) v.push({ level: 'P1', code: 'A08', issue: `${pl.nonCompositedTransitions.count} 个元素对布局属性做过渡（触发重排）` });
+  if (pl.zIndexWars && pl.zIndexWars.count > 0) v.push({ level: 'P2', code: 'A08', issue: `${pl.zIndexWars.count} 处硬编码 z-index > 100（层叠战争）` });
+  if (pl.hardcodedColors && pl.hardcodedColors.count > 0) v.push({ level: 'P2', code: 'G04', issue: `${pl.hardcodedColors.count} 处硬编码色值未绑定 var(--*)` });
+  const cr = primary.crawl || {};
+  if (cr.states) {
+    const occluded = cr.states.filter((s) => s.overflow).length;
+    if (occluded > 0) v.push({ level: 'P0', code: 'A03', issue: `${occluded} 个交互态出现横向溢出` });
+    const noEscape = cr.states.filter((s) => s.escapeClosed === false).length;
+    if (noEscape > 0) v.push({ level: 'P1', code: 'N03-State', issue: `${noEscape} 个浮层按 Escape 无法关闭` });
+    if (cr.scrollRestored === false) v.push({ level: 'P1', code: 'N03-State', issue: 'Hash 路由返回后滚动位置被重置' });
+    if (cr.consoleErrors && cr.consoleErrors.length > 0) v.push({ level: 'P2', code: 'A03', issue: `交互漫游产生 ${cr.consoleErrors.length} 条控制台错误` });
+  }
+  // v4.0 光学 / 人机工学 / 韧性
+  const er = primary.ergonomics || {};
+  if (er.iconTextMisalignCount > 0) v.push({ level: 'P1', code: 'G06', issue: `${er.iconTextMisalignCount} 处图标与文字垂直错位 > 1.5px` });
+  if (er.excessiveLineMeasureCount > 0) v.push({ level: 'P2', code: 'G06', issue: `${er.excessiveLineMeasureCount} 处阅读行宽 > 75ch` });
+  if (er.distinctFontSizesFlag) v.push({ level: 'P2', code: 'G04', issue: `首屏字号梯度 ${er.distinctFontSizes} 种 > 5（字阶混乱）` });
+  if (er.crowdedTouchTargetCount > 0) v.push({ level: 'P1', code: 'H06', issue: `${er.crowdedTouchTargetCount} 对相邻热区边缘间距 < 8px（误触风险）` });
+  if (er.readingOrderViolations > 0) v.push({ level: 'P1', code: 'H06', issue: `${er.readingOrderViolations} 处 Tab 顺序与视觉顺序撕裂` });
+  const st = primary.stress || {};
+  if (st.zoom150 && st.zoom150.overflow) v.push({ level: 'P1', code: 'A09', issue: '150% 字体放大后出现横向溢出（未用 rem 弹性）' });
+  if (st.overflow && typeof st.overflow.tbtDeltaMs === 'number' && st.overflow.tbtDeltaMs > 200) v.push({ level: 'P1', code: 'A01/A07', issue: `2000 条克隆压测新增 TBT ${st.overflow.tbtDeltaMs}ms（分批渲染缺失）` });
+  if (offline && offline.offlineResilient === false) v.push({ level: 'P1', code: 'A09', issue: `离线断网重载失败: ${offline.detail || ''}` });
   return v;
 }
 
@@ -1022,6 +1665,17 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 物理遮挡    : ${t.deep ? t.deep.occludedTargets.length + ' 处' : 'N/A'}
 文本硬裁剪  : ${t.deep ? t.deep.unhandledTextOverflow.length + ' 处' : 'N/A'}
 对齐熵      : ${t.deep && t.deep.alignmentEntropy ? t.deep.alignmentEntropy.distinctLeftX + ' 种左边缘 / ' + t.deep.alignmentEntropy.cardCount + ' 卡片' : 'N/A'}
+── v3.0 计算美学 & 管线 & 漫游 ────────────────────────────
+接近性比率  : ${t.aesthetics ? (t.aesthetics.gestaltProximityRatio !== null ? t.aesthetics.gestaltProximityRatio + (t.aesthetics.proximityFlag ? ' ⚠ (<1.75)' : ' ✓') : 'N/A') : 'N/A'}
+对齐轴/留白 : ${t.aesthetics ? t.aesthetics.alignmentAxesCount + ' 条轴' + (t.aesthetics.alignmentRagged ? ' ⚠' : '') + ' / 留白 ' + (t.aesthetics.whitespaceRatio !== null ? t.aesthetics.whitespaceRatio : 'N/A') + (t.aesthetics.whitespaceFlag ? ' ⚠' : '') : 'N/A'}
+重排过渡    : ${t.pipeline ? t.pipeline.nonCompositedTransitions.count + ' 个' : 'N/A'}  z-index 战争: ${t.pipeline ? t.pipeline.zIndexWars.count + ' 个' : 'N/A'}  硬编码色: ${t.pipeline ? t.pipeline.hardcodedColors.count + ' 个' : 'N/A'}
+状态漫游    : ${t.crawl ? (t.crawl.error ? '⚠ ' + t.crawl.error : '探索 ' + (t.crawl.explored || 0) + ' 个新状态 / 跳过破坏性 ' + (t.crawl.skippedDestructive || []).length + ' 个' + (t.crawl.scrollRestored === false ? ' / ⚠ 滚动未恢复' : '')) : 'N/A'}
+── v4.0 光学 / 人机 / 韧性 ────────────────────────────────
+图标错位    : ${t.ergonomics ? t.ergonomics.iconTextMisalignCount + ' 处' : 'N/A'}  行宽超标: ${t.ergonomics ? t.ergonomics.excessiveLineMeasureCount + ' 处' : 'N/A'}  字号梯度: ${t.ergonomics ? t.ergonomics.distinctFontSizes : 'N/A'}
+热区拥挤    : ${t.ergonomics ? t.ergonomics.crowdedTouchTargetCount + ' 对' : 'N/A'}  阅读顺序撕裂: ${t.ergonomics ? t.ergonomics.readingOrderViolations + ' 处' : 'N/A'}
+150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
+2000条克隆  : ${s.overflow && typeof s.overflow.tbtDeltaMs === 'number' ? '新增 TBT ' + s.overflow.tbtDeltaMs + 'ms' : 'N/A'}
+离线韧性    : ${t.offline ? (t.offline.offlineResilient ? '✓ 离线可渲染' : '⚠ 离线失败: ' + t.offline.detail) : 'N/A'}
 ── 内存压测 ──────────────────────────────────────────────
 超长文本    : ${s.overflow ? '注入 ' + s.overflow.mutatedTitles + ' 处, line-clamp ' + s.overflow.titlesWithLineClamp + ' 处, 撑破 ' + s.overflow.titlesOverflowing + ' 处' : 'N/A'}
 无图降级    : ${s.overflow ? '失效 ' + s.overflow.imagesBroken + ' 张, 有兜底 ' + s.overflow.imagesWithFallback + ' 张' : 'N/A'}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ui-commercial-critic.local/schemas/audit-report.schema.json",
+  "title": "UI Commercial Critic Audit Report",
+  "description": "AI 审计中间层报告：每条缺陷强制绑定 SoM 编号、公理编号与实测证据，防止跳过取证步骤。",
+  "type": "object",
+  "required": ["meta", "findings"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["target", "stack", "generatedAt", "verdict"],
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "stack": {
+          "type": "string",
+          "enum": ["single-file-pwa", "hash-router-spa", "svelte5-dexie"]
+        },
+        "generatedAt": { "type": "string", "minLength": 1 },
+        "verdict": {
+          "type": "string",
+          "enum": ["架构级推翻重做", "局部外科精修"]
+        },
+        "round": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "confidence",
+          "somBadgeId",
+          "axiomId",
+          "selector",
+          "telemetryEvidence",
+          "rootCause",
+          "patchPlan"
+        ],
+        "properties": {
+          "severity": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "confidence": { "type": "string", "enum": ["实证确认", "推断风险"] },
+          "somBadgeId": { "type": "integer", "minimum": 0 },
+          "axiomId": { "type": "string", "minLength": 1 },
+          "selector": { "type": "string", "minLength": 1 },
+          "telemetryEvidence": { "type": "string", "minLength": 1 },
+          "rootCause": { "type": "string", "minLength": 1 },
+          "patchPlan": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "viewMapping": {
+      "description": "架构级推翻重做时，旧 DOM id / data-* 到新触发器的映射声明（非阻断）。",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["oldId", "newSelector"],
+        "properties": {
+          "oldId": { "type": "string" },
+          "newSelector": { "type": "string" }
+        }
+      }
+    }
+  }
+}

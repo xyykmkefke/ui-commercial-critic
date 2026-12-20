@@ -11,6 +11,30 @@
 > - 需要改尺寸时只改 `width` / `height`（保持 24 网格比例）。
 > - 装饰性图标加 `aria-hidden="true"`；作为唯一操作入口时改为 `role="img"` 并补 `aria-label`。
 
+### 标准内联居中容器（消除图标-文字垂直错位 `[G06]`）
+
+把 `<svg>` 包进 `.icon-inline`，并让父级使用 `display:inline-flex; align-items:center;`，可彻底消除图标与文字中心线偏差 >1.5px 的问题：
+
+```css
+.icon-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+  line-height: 0;
+}
+/* 图标按钮/徽章：图标与文本一起垂直居中 */
+.icon-btn, .icon-badge { display: inline-flex; align-items: center; gap: 6px; }
+```
+
+```html
+<button class="icon-btn">
+  <span class="icon-inline"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span>
+  搜索
+</button>
+```
+
 ---
 
 ## 1. 搜索 search
