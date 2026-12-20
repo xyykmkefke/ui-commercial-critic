@@ -85,11 +85,18 @@ function domFingerprint() {
   return (h >>> 0).toString(16) + ':' + raw.length;
 }
 
-/** 读取当前状态快照（溢出 / 浮层 / hash / 滚动）。 */
+/** 读取当前状态快照（溢出 / 浮层可见性 / hash / 滚动）。 */
 function stateSnapshot() {
-  const dialogOpen = !!document.querySelector(
+  const dialogEls = Array.from(document.querySelectorAll(
     '[role="dialog"], dialog[open], [popover]:popover-open, .modal, .drawer, [class*="modal"], [class*="drawer"], [class*="popover"], [class*="sheet"]'
-  );
+  ));
+  const dialogOpen = dialogEls.some((el) => {
+    if (el.hasAttribute('hidden') || el.closest('[hidden]')) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 10 && r.height > 10;
+  });
   return {
     overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     dialogOpen,

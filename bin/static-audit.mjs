@@ -20,7 +20,12 @@ import process from 'node:process';
 
 const SCAN_EXT = new Set(['.html', '.htm', '.js', '.mjs', '.ts', '.svelte']);
 const CSS_EXT = new Set(['.css']);
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.ui-audit', 'coverage', '.next', '.svelte-kit', 'test-results', '.output', '.vercel']);
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', 'dist', 'build', '.ui-audit', 'coverage',
+  '.next', '.svelte-kit', 'test-results', '.output', '.vercel',
+  '.loop', 'vendor', '.pwa-kit', '.workbuddy', '.workbuddy-ai',
+  '.box-agent', '.box-agent-scratch', '.screenshots', '.analysis',
+]);
 
 const LAYOUT_PROPS = ['all', 'width', 'height', 'top', 'left', 'right', 'bottom', 'margin', 'padding'];
 const CORE_FN_RE = /^(handle|filter|search|sort|save|load|render|toggle|select|submit|sync|init|apply|update|delete|add|remove|open|close|reset|clear|on[A-Z]|fetch|store|persist)/;

@@ -523,11 +523,21 @@ function collectDeepGeometry() {
   }
   const clickable = Array.from(document.querySelectorAll('button, a, input, select, [role="button"]'));
 
-  // 1) 真实点击命中：中心点 elementsFromPoint 顶层非目标即遮挡
+  // 1) 真实点击命中：中心点 elementsFromPoint 顶层非目标即遮挡（跳过不可见/折叠 <details> 内元素）
+  const isActuallyRendered = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || cs.pointerEvents === 'none') return false;
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const closedDetails = el.closest('details:not([open])');
+    if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) return false;
+    return true;
+  };
   const occludedTargets = [];
   for (const el of clickable) {
+    if (!isActuallyRendered(el)) continue;
     const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) continue;
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) continue;
     const hits = document.elementsFromPoint(cx, cy);
@@ -712,8 +722,13 @@ function collectOpticalAndErgonomics() {
   }
   const visible = (el) => {
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
     const cs = getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const closedDetails = el.closest('details:not([open])');
+    if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) return false;
+    return true;
   };
 
   // 1) 图标-文字垂直光学偏移（>1.5px 判未对齐）
@@ -862,8 +877,13 @@ function collectAesthetics() {
   const vw = window.innerWidth, vh = window.innerHeight;
   const visible = (el) => {
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
     const cs = getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const closedDetails = el.closest('details:not([open])');
+    if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) return false;
+    return true;
   };
 
   // ---- 1) 格式塔接近性比率 R_prox = d_outer / d_inner ----
@@ -1056,7 +1076,13 @@ function detectDataState() {
     return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
   };
   const skeleton = Array.from(document.querySelectorAll('[class*="skeleton"], [class*="boot-loading"], [class*="loading"], [aria-busy="true"]')).filter(isVisible).length;
-  const items = Array.from(document.querySelectorAll('main article, main li, [class*="match-row"], [class*="event-card"], [class*="team-card"], [class*="memo-card"], [class*="media-card"], [class*="list-card"], [class*="card"]')).filter(isVisible).length;
+  const items = Array.from(document.querySelectorAll(
+    'main article, main li, main [class*="row"], [class*="match-row"], [class*="event-card"], [class*="team-card"], [class*="memo-card"], [class*="media-card"], [class*="list-card"], [class*="card"]'
+  )).filter((el) => {
+    if (!isVisible(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 40 && r.height >= 24;
+  }).length;
   let state = 'content';
   if (items === 0 && skeleton > 0) state = 'loading';
   else if (items === 0 && emptyHint) state = 'empty';
@@ -1117,14 +1143,20 @@ function applyOverflowStress(opts) {
   }
   window.__uiStressStore = store;
 
-  // 判定截断与降级效果
+  // 判定截断与降级效果（line-clamp + overflow:hidden 的垂直裁剪属预期行为，不计为撑破）
   const clamp = store.titles.map(({ el }) => {
     const cs = getComputedStyle(el);
+    const lc = cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp') || 'none';
+    const hasClamp = lc !== 'none' && lc !== 'auto' && parseInt(lc, 10) > 0;
+    const hasEllipsis = cs.textOverflow === 'ellipsis';
+    const clipped = cs.overflow === 'hidden' || cs.overflowY === 'hidden' || cs.overflow === 'clip';
+    const hBroken = el.scrollWidth > el.clientWidth + 2 && !(hasEllipsis && (cs.overflowX === 'hidden' || clipped));
+    const vBroken = el.scrollHeight > el.clientHeight + 2 && !(hasClamp && clipped);
     return {
       selector: `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : ''}`,
-      lineClamp: cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp') || 'none',
+      lineClamp: lc,
       overflow: cs.overflow,
-      broken: el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2,
+      broken: hBroken || vBroken,
     };
   });
   const imgFallback = store.images.map(({ el }) => ({
