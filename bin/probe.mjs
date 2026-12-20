@@ -268,7 +268,12 @@ function collectDomMetrics() {
   let topBottom = 0;
   for (const el of topEls) {
     const r = el.getBoundingClientRect();
-    if (r.top <= vh * 0.5 && r.height > 0) topBottom = Math.max(topBottom, r.bottom);
+    if (r.top > vh * 0.5 || r.height <= 0 || r.width <= 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+    // 只统计「顶部横向 chrome」：整屏高的固定侧栏导航（如 light-novel 的 spine-nav）、窄竖条不算顶部控制区
+    if (r.height > vh * 0.5 || r.width <= 96) continue;
+    topBottom = Math.max(topBottom, r.bottom);
   }
   out.topControlArea = {
     heightPx: Math.round(topBottom),

@@ -77,6 +77,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
 </head>
 <body>
   <header><h1>测试页</h1></header>
+  <nav aria-label="侧栏导航" style="position:fixed;top:0;right:0;width:64px;height:100vh">侧栏</nav>
   <main>
     <article class="card"><p class="oklch-text">这是一段使用 oklch() 颜色的可见正文。</p></article>
     <article class="card"><p class="oklch-text">第二张卡片内容。</p></article>
@@ -102,6 +103,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       assert.ok(telemetry.apca.checked > 0, 'oklch() text should be measured by APCA');
       assert.equal(telemetry.gateMetrics.hasHorizontalOverflow, false);
       assert.equal(telemetry.gateMetrics.occludedTargets, 0);
+      assert.ok(telemetry.geometry.topControlArea.percent < 40, 'full-height fixed side nav must not be counted as top control chrome');
     });
   });
 
