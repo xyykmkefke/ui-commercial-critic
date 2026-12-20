@@ -1069,7 +1069,7 @@ async function collectStorageKeys() {
  *  记录此字段避免审计结论误读（不阻断，只提示）。 */
 function detectDataState() {
   const text = (document.body.innerText || '').trim();
-  const emptyHint = /暂无|没有|无数据|空空|empty|no\s+data|nothing here|还没有/i.test(text);
+  const emptyHint = /暂无|没有|无数据|空空|还是空的|为空|empty|no\s+data|nothing here|还没有/i.test(text);
   const isVisible = (el) => {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
@@ -1198,7 +1198,7 @@ function applyEmptyStress() {
   if (target) { target.innerHTML = ''; target.style.display = 'none'; }
 
   const bodyText = document.body.innerText || '';
-  const emptyHint = /暂无|空空|没有数据|无数据|empty|nothing here|no\s+data/i.test(bodyText);
+  const emptyHint = /暂无|空空|还是空的|为空|没有数据|无数据|empty|nothing here|no\s+data/i.test(bodyText);
   const emptyNodes = Array.from(document.querySelectorAll('[class*="empty"], [class*="placeholder"], [class*="skeleton"]')).length;
   return {
     targetSelector: target ? `${target.tagName.toLowerCase()}${target.className ? '.' + String(target.className).trim().split(/\s+/)[0] : ''}` : null,
