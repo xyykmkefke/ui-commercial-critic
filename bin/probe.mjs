@@ -292,10 +292,16 @@ function collectDomMetrics() {
     nativeCheckbox: checks.filter((el) => getComputedStyle(el).appearance !== 'none').length,
   };
 
-  // ---- 3. 字号梯度 ----
+  // ---- 3. 字号梯度（仅可见文本；排除 sr-only / hidden / 零尺寸元素）----
   const sizes = new Set();
   for (const el of document.querySelectorAll('body *')) {
-    if (el.children.length === 0 && (el.textContent || '').trim()) sizes.add(getComputedStyle(el).fontSize);
+    if (el.children.length !== 0 || !(el.textContent || '').trim()) continue;
+    if (el.closest('.sr-only, [hidden], [aria-hidden="true"]')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+    sizes.add(cs.fontSize);
   }
   out.fontSizes = Array.from(sizes).sort((a, b) => parseFloat(a) - parseFloat(b));
 
@@ -714,24 +720,45 @@ function collectOpticalAndErgonomics() {
     if (ch > 75) excessiveLineMeasures.push({ selector: pathOf(el), estChars: Math.round(ch), width: Math.round(r.width), fontSize: fs });
   }
 
-  // 3) 字号梯度熵
+  // 3) 字号梯度熵（仅可见文本）
   const sizes = new Set();
   for (const el of document.querySelectorAll('body *')) {
-    if (el.children.length === 0 && (el.textContent || '').trim()) {
-      const fs = parseFloat(getComputedStyle(el).fontSize);
-      if (fs) sizes.add(fs);
-    }
+    if (el.children.length !== 0 || !(el.textContent || '').trim()) continue;
+    if (el.closest('.sr-only, [hidden], [aria-hidden="true"]')) continue;
+    const rr = el.getBoundingClientRect();
+    if (rr.width < 2 || rr.height < 2) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+    const fs = parseFloat(cs.fontSize);
+    if (fs) sizes.add(fs);
   }
   const distinctFontSizes = sizes.size;
 
   // 4) 热区拥挤度（相邻可点击元素边缘间距 < 8px）
+  // 按滚动/裁剪容器的可见矩形裁剪，避免把横向滚动容器里被裁掉的按钮算成与外部元素重叠
+  const clippedRect = (el) => {
+    const r = el.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    let cur = el.parentElement;
+    while (cur && cur !== document.documentElement) {
+      const cs = getComputedStyle(cur);
+      if (/(hidden|auto|scroll|clip)/.test(cs.overflowX + ' ' + cs.overflowY)) {
+        const cr = cur.getBoundingClientRect();
+        left = Math.max(left, cr.left); right = Math.min(right, cr.right);
+        top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom);
+      }
+      cur = cur.parentElement;
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
   const clickables = Array.from(document.querySelectorAll('button, a, input, select, [role="button"]')).filter(visible);
   const crowdedTouchTargets = [];
   for (let i = 0; i < clickables.length; i++) {
     for (let j = i + 1; j < clickables.length; j++) {
       const a = clickables[i], b = clickables[j];
       if (a.contains(b) || b.contains(a)) continue;
-      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      const ra = clippedRect(a), rb = clippedRect(b);
+      if (ra.width < 2 || ra.height < 2 || rb.width < 2 || rb.height < 2) continue; // 完全被裁剪的不计
       const dx = Math.max(0, Math.max(ra.left - rb.right, rb.left - ra.right));
       const dy = Math.max(0, Math.max(ra.top - rb.bottom, rb.top - ra.bottom));
       const gap = Math.max(dx, dy);
