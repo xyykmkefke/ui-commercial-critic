@@ -1,0 +1,10 @@
+# 依赖
+node_modules/
+
+# 探针取证产物
+.ui-audit/
+
+# 运行时缓存
+__pycache__/
+*.log
+.DS_Store

@@ -1,0 +1,28 @@
+{
+  "name": "ui-commercial-critic",
+  "version": "1.0.0",
+  "description": "商业级前端视觉与交互自主复查系统：Playwright 无头实证探针 + 渐进式加载 SKILL 评审引擎。",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "ui-probe": "./bin/probe.mjs"
+  },
+  "scripts": {
+    "probe": "node bin/probe.mjs",
+    "check": "node --check bin/probe.mjs"
+  },
+  "keywords": [
+    "ui-audit",
+    "ux-critic",
+    "playwright",
+    "telemetry",
+    "agent-skill"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}
