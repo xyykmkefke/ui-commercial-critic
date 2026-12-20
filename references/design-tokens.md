@@ -71,12 +71,16 @@
 
 ## 2. 高对比深色系（Directional Top-Light）
 
+> **专业暗色海拔阶梯（推荐用于 `cs2-schedule` 等电竞转播台）**：纯黑 `#000000` 在 OLED 上易产生光晕，改用中性冷灰阶梯更接近 Linear / HLTV 质感：
+> `--bg-canvas: #09090b` → `--bg-surface: #121215` → `--bg-elevated: #1c1c21`。若项目已有品牌深色，保留原色系但维持「画布 < 卡片 < 浮层」的明度递增关系。
+
 ```css
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg-canvas: #000000;
-    --bg-surface: #1c1c1e;
-    --bg-elevated: #2c2c2e;
+    /* 电竞转播台推荐中性冷灰阶梯（防 OLED Halation） */
+    --bg-canvas: #09090b;
+    --bg-surface: #121215;
+    --bg-elevated: #1c1c21;
 
     --text-primary: #f4f4f5;   /* 暗黑防眩光柔白正文 */
     --text-secondary: #a1a1a6;
@@ -147,6 +151,12 @@ p, .description { text-wrap: pretty; }
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
 }
+
+/* 数字与单位分离：数字主体重、单位轻，建立商业级阅读韵律 */
+.stat-num { font-weight: 650; font-size: 1.15em; letter-spacing: -0.01em; }
+.stat-unit { font-weight: 400; font-size: 0.78em; color: var(--text-tertiary); margin-left: 2px; }
+/* 用法：<span class="stat-num">16</span><span class="stat-unit">话</span> */
+/* 倒计时：<span class="stat-num">35</span><span class="stat-unit">分钟后</span> */
 
 /* 严禁滥用 monospace：只允许代码块使用 */
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -263,6 +273,48 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* 防止长英文 / URL 撑破卡片 */
 .card { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+```
+
+---
+
+## 8b. Baymard 回顶与吸顶折叠栏（长列表防死胡同）
+
+```css
+/* 吸顶折叠栏：滚动后收起筛选控件，保留搜索入口 */
+.sticky-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* 一键回顶：滚动超过一屏才出现，右下角避开安全区 */
+.back-to-top {
+  position: fixed;
+  right: calc(var(--sp-4) + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  width: 44px; height: 44px;             /* 满足 H01 热区 */
+  display: grid; place-items: center;
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-e2);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-base) var(--ease-spring), transform var(--dur-base) var(--ease-spring);
+}
+.back-to-top.is-visible { opacity: 1; visibility: visible; }
+@media (hover: hover) and (pointer: fine) {
+  .back-to-top:hover { transform: translateY(-2px); }
+}
+.back-to-top:active { transform: scale(0.98); }
+
+/* 触发：window.scrollY > window.innerHeight 时切换 .is-visible */
 ```
 
 ---

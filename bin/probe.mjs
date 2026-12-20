@@ -170,7 +170,15 @@ function collectDomMetrics() {
     if (!d || d === '0s' || d.split(',').every((x) => parseFloat(x) === 0)) noTransition.push(item);
   }
   out.touchTargets = { total: clickable.length, under44: small.length, samples: small.slice(0, 12) };
-  out.transitions = { clickableTotal: clickable.length, noTransitionCount: noTransition.length, samples: noTransition.slice(0, 8) };
+  let runningAnimations = 0;
+  try { runningAnimations = document.getAnimations().filter((a) => a.playState === 'running').length; } catch (_) { /* 老浏览器忽略 */ }
+  out.transitions = {
+    clickableTotal: clickable.length,
+    noTransitionCount: noTransition.length,
+    samples: noTransition.slice(0, 8),
+    runningAnimationsAtMeasure: runningAnimations,
+    note: 'noTransitionCount=声明态(getComputedStyle)；runningAnimations=测量瞬间运行态(getAnimations)，两者互补',
+  };
 
   // ---- 3. 横向溢出 ----
   out.overflow = {
@@ -239,11 +247,14 @@ function collectDomMetrics() {
     fixedBottomBars: fixedBottom,
     usesSafeInsetEnv: /env\(\s*safe-area-inset-/i.test(cssText),
   };
+  let inlineJs = '';
+  for (const s of document.querySelectorAll('script:not([src])')) inlineJs += (s.textContent || '') + '\n';
   out.keyboard = {
     visualViewportAvailable: typeof window.visualViewport !== 'undefined',
     cssKeyboardInset: /keyboard-inset-height|keyboard-inset/i.test(cssText),
     jsVisualViewportHook: typeof window.visualViewport !== 'undefined' && typeof window.visualViewport.addEventListener === 'function',
-    note: 'visualViewport API 可用性 + CSS 是否声明 keyboard-inset；JS 监听需结合源码人工确认',
+    scrollIntoViewHook: /scrollIntoView\s*\(/.test(inlineJs),
+    note: '禁止用 setViewportSize 模拟键盘（iOS 键盘不改变 layout viewport，只缩小 visualViewport.height）。此处检测 visualViewport/CSS keyboard-inset/inline JS scrollIntoView；外链 JS 需结合源码人工确认',
   };
 
   const scrollers = Array.from(document.querySelectorAll('body *')).filter((el) => {
@@ -260,6 +271,81 @@ function collectDomMetrics() {
     };
   });
   out.horizontalScrollContainers = { total: scrollers.length, samples: scrollers.slice(0, 10), edgeGestureRiskCount: scrollers.filter((s) => s.edgeGestureRisk).length };
+
+  // ---- 2. 对比度：alpha 合成 + 渐变人工复核（修复静态 getComputedStyle 误判）----
+  // rgba() 背景或直接读取 backgroundColor 常返回 rgba(0,0,0,0)，必须沿祖先链合成有效背景。
+  function parseColor(str) {
+    if (!str) return null;
+    const m = String(str).match(/rgba?\(([^)]+)\)/i);
+    if (!m) return null;
+    const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (p.length < 3 || p.some((n) => Number.isNaN(n))) return null;
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  }
+  function over(fg, bg) {
+    if (!fg) return bg;
+    if (!bg) return fg;
+    const a = Math.max(0, Math.min(1, fg.a));
+    return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+  }
+  function effectiveBg(el) {
+    const layers = [];
+    let cur = el;
+    let gradientHit = false;
+    while (cur && cur.nodeType === 1) {
+      const cs = getComputedStyle(cur);
+      if (cs.backgroundImage && cs.backgroundImage !== 'none' && /gradient/i.test(cs.backgroundImage)) gradientHit = true;
+      const c = parseColor(cs.backgroundColor);
+      if (c && c.a > 0) layers.push(c);
+      cur = cur.parentElement;
+    }
+    const bodyBg = parseColor(getComputedStyle(document.body).backgroundColor);
+    let base = bodyBg && bodyBg.a >= 1 ? bodyBg : { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base); // 由远及近合成
+    return { color: base, gradientHit };
+  }
+  function lum(c) {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+  }
+  function ratio(a, b) {
+    const l1 = lum(a), l2 = lum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  const contrast = { checked: 0, belowAA: 0, gradientManualReview: 0, samples: [], manualReviewSamples: [] };
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.children.length > 0) continue; // 只测叶子文本节点
+    const txt = (el.textContent || '').trim();
+    if (!txt) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const fgRaw = parseColor(cs.color);
+    if (!fgRaw) continue;
+    const { color: bg, gradientHit } = effectiveBg(el);
+    const fg = over(fgRaw, bg); // 文字自身 alpha 也参与合成
+    const value = +ratio(fg, bg).toFixed(2);
+    const fs = parseFloat(cs.fontSize) || 14;
+    const bold = parseInt(cs.fontWeight, 10) >= 700;
+    const min = fs >= 24 || (fs >= 18.66 && bold) ? 3 : 4.5;
+    contrast.checked++;
+    const entry = {
+      selector: cssPath(el), text: txt.slice(0, 30), ratio: value, required: min,
+      fontSize: fs, color: cs.color, effectiveBg: `rgb(${Math.round(bg.r)},${Math.round(bg.g)},${Math.round(bg.b)})`,
+    };
+    if (gradientHit) {
+      contrast.gradientManualReview++;
+      if (contrast.manualReviewSamples.length < 6) contrast.manualReviewSamples.push(entry);
+      continue; // 渐变背景无法静态定量，避免误报
+    }
+    if (value < min) {
+      contrast.belowAA++;
+      if (contrast.samples.length < 10) contrast.samples.push(entry);
+    }
+  }
+  out.contrast = contrast;
 
   return out;
 }
@@ -508,6 +594,8 @@ function buildVerdicts(primary) {
   if (d.safeArea && !d.safeArea.viewportFitCover) v.push({ level: 'P1', code: 'A04', issue: 'viewport 未声明 viewport-fit=cover' });
   if (d.transitions && d.transitions.noTransitionCount > 0) v.push({ level: 'P2', code: 'A05', issue: `${d.transitions.noTransitionCount} 个交互元素过渡时长为 0s` });
   if (p.longTasks && p.longTasks.max > 50) v.push({ level: 'P1', code: 'A01/A05', issue: `最长任务 ${p.longTasks.max}ms (>50ms)` });
+  if (d.contrast && d.contrast.belowAA > 0) v.push({ level: 'P1', code: 'N08', issue: `${d.contrast.belowAA} 处文本对比度低于 WCAG AA（已做 alpha 合成）` });
+  if (d.contrast && d.contrast.gradientManualReview > 0) v.push({ level: 'P2', code: 'N08', issue: `${d.contrast.gradientManualReview} 处渐变背景文本需人工复核对比度` });
   return v;
 }
 
@@ -532,6 +620,7 @@ Long Tasks  : ${r.longTasks ? r.longTasks.count + ' 个, 最长 ' + r.longTasks.
 键盘适配    : ${g.keyboard ? (g.keyboard.cssKeyboardInset || g.keyboard.jsVisualViewportHook ? '✓ 检测到适配' : '⚠ 未检测到') : 'N/A'}
 手势冲突    : ${g.horizontalScrollContainers ? g.horizontalScrollContainers.edgeGestureRiskCount + ' 处风险' : 'N/A'}
 无过渡元素  : ${g.transitions ? g.transitions.noTransitionCount + ' 个' : 'N/A'}
+对比度      : ${g.contrast ? g.contrast.belowAA + '/' + g.contrast.checked + ' 处低于 AA' + (g.contrast.gradientManualReview ? ' (渐变需人工复核 ' + g.contrast.gradientManualReview + ' 处)' : '') : 'N/A'}
 ── 内存压测 ──────────────────────────────────────────────
 超长文本    : ${s.overflow ? '注入 ' + s.overflow.mutatedTitles + ' 处, line-clamp ' + s.overflow.titlesWithLineClamp + ' 处, 撑破 ' + s.overflow.titlesOverflowing + ' 处' : 'N/A'}
 无图降级    : ${s.overflow ? '失效 ' + s.overflow.imagesBroken + ' 张, 有兜底 ' + s.overflow.imagesWithFallback + ' 张' : 'N/A'}

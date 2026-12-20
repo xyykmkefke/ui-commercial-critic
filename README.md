@@ -197,7 +197,8 @@ ui-commercial-critic/
 └── references/
     ├── design-tokens.md          # 商业级光影海拔 / 防眩光色阶 / 8pt 网格 / 排印微工艺
     ├── inline-svg-kit.md         # 33 个标准 24×24 线性内联 SVG 图标（防手绘畸形）
-    └── stack-guardrails.md       # 三大技术栈架构规范 + 功能契约锁检查清单
+    ├── stack-guardrails.md       # 三大技术栈架构规范 + 功能契约锁检查清单
+    └── project-profiles.md       # 5 个目标项目的栈专属复查档案 + 探针反模式清单
 ```
 
 ## 设计原则

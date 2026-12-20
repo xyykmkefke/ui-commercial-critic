@@ -16,6 +16,7 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
 | 阶段 | 必须读取的文件 | 目的 |
 | --- | --- | --- |
 | Step 0 | 本文件 `SKILL.md`（全文） | 决策框架、铁律、输出协议 |
+| Step 0（确定项目后） | `references/project-profiles.md`（**只读命中项目的那一段**） | 5 个目标项目的栈专属复查重点 + 探针反模式 |
 | Step 1 | `bin/probe.mjs` 产出的 `telemetry.json` + 6 类截图 | 唯一可信事实源 |
 | Step 2 | `references/stack-guardrails.md`（**匹配目标技术栈的章节**） | 架构边界与防坑范式 |
 | Step 3（视觉重构时） | `references/design-tokens.md` | CSS 变量 / 排印 / 海拔 / 过渡 |
@@ -174,8 +175,15 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
   - 原生控件残留数
   - 字号梯度数量
   - 安全区 / 键盘 / 手势风险
+  - 文本对比度（alpha 合成后低于 AA 的数量 + 渐变人工复核数量）
   - 压测结果（超长文本 / 无图 / 空状态）
 - **严禁编造数字**。所有数字必须可在 `telemetry.json` 中检索到。
+
+**探针反模式（禁止执行，见 `project-profiles.md` 末节）**：
+- ❌ 抓 `0ms/100ms/300ms` 序列帧（IPC 延迟 80–200ms，无法精准抓帧）→ 用 `domcontentloaded` 首帧 + 稳态截图 + `PerformanceObserver`。
+- ❌ 用 `setViewportSize({height:460})` 模拟 iOS 键盘（iOS 只缩小 `visualViewport.height`，不改 `innerHeight`）→ 查 `visualViewport` + `env(keyboard-inset-height)` + `scrollIntoView`。
+- ❌ 静态读 `backgroundColor` 算对比度（`rgba()` 返回透明致误判）→ 用 `telemetry.geometry.contrast`（已沿祖先链 alpha 合成；渐变标记人工复核）。
+- ❌ 单卡片 ≤4 字段硬上限（电竞转播台天然 6–7 字段）→ 用 ≤3 信息组块 + 字重/透明度分层。
 
 ### Step 2：分级缺陷审计清单（严格按 P0 > P1 > P2 排序）
 
