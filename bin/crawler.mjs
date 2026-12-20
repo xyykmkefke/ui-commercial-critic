@@ -22,19 +22,25 @@ const DESTRUCTIVE_RE = /删除|清空|重置|注销|退出|delete|clear|reset|re
 /** 候选可交互控件选择器（仅限无副作用的导航/切换类）。 */
 const CANDIDATE_SEL = 'button, [role="button"], a[href^="#"], summary, [popovertarget], [aria-expanded], [aria-controls]';
 
-/** 在页面内收集候选控件（含可见性过滤与破坏性标记）。 */
-function collectCandidates() {
-  const DESTRUCTIVE = /删除|清空|重置|注销|退出|delete|clear|reset|remove|logout/i;
-  const els = Array.from(document.querySelectorAll('button, [role="button"], a[href^="#"], summary, [popovertarget], [aria-expanded], [aria-controls]'));
+/** 在页面内收集候选控件（含可见性过滤与破坏性标记，支持同名序号）。 */
+function collectCandidates({ sel, destructiveSource }) {
+  const DESTRUCTIVE = new RegExp(destructiveSource, 'i');
+  const els = Array.from(document.querySelectorAll(sel));
   const out = [];
+  const occ = {};
   for (const el of els) {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || (r.width === 0 && r.height === 0)) continue;
+    const tag = el.tagName.toLowerCase();
     const text = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    const key = `${tag}::${text}`;
+    const index = occ[key] || 0;
+    occ[key] = index + 1;
     out.push({
       text,
-      tag: el.tagName.toLowerCase(),
+      tag,
+      index,
       href: el.getAttribute('href') || null,
       destructive: DESTRUCTIVE.test(text),
       rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
@@ -43,13 +49,18 @@ function collectCandidates() {
   return out;
 }
 
-/** 点击指定控件（按 tag+text 重新定位，规避重载后索引漂移）。 */
-function clickCandidate({ tag, text }) {
-  const els = Array.from(document.querySelectorAll('button, [role="button"], a[href^="#"], summary, [popovertarget], [aria-expanded], [aria-controls]'));
-  const target = els.find((el) => {
+/** 点击指定控件（按 tag+text+同名序号 定位，规避重复按钮总是点到第一个）。 */
+function clickCandidate({ sel, tag, text, index = 0 }) {
+  const els = Array.from(document.querySelectorAll(sel)).filter((el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && (r.width > 0 || r.height > 0);
+  });
+  const matches = els.filter((el) => {
     const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     return el.tagName.toLowerCase() === tag && t === text;
   });
+  const target = matches[index] || matches[0];
   if (!target) return false;
   try { target.click(); } catch (_) { return false; }
   return true;
@@ -102,7 +113,7 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
   page.on('console', onConsole);
   page.on('pageerror', onPageError);
 
-  const baseCandidates = await page.evaluate(collectCandidates);
+  const baseCandidates = await page.evaluate(collectCandidates, { sel: CANDIDATE_SEL, destructiveSource: DESTRUCTIVE_RE.source });
   const safe = baseCandidates.filter((c) => !c.destructive);
   const skippedDestructive = baseCandidates.filter((c) => c.destructive).map((c) => ({ tag: c.tag, text: c.text }));
 
@@ -131,7 +142,7 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
       }
       const errorsBefore = consoleErrors.length;
 
-      const clicked = await page.evaluate(clickCandidate, { tag: cand.tag, text: cand.text });
+      const clicked = await page.evaluate(clickCandidate, { sel: CANDIDATE_SEL, tag: cand.tag, text: cand.text, index: cand.index });
       if (!clicked) continue;
       await page.waitForTimeout(300);
 

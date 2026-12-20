@@ -17,7 +17,7 @@
  *   node bin/probe.mjs file:///path/to/index.html --out ./audit
  */
 
-import { resolve, join, basename, dirname, extname } from 'node:path';
+import { resolve, join, basename, dirname, extname, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { mkdir, writeFile, stat, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -52,8 +52,9 @@ async function startStaticServer(localPath) {
       const u = new URL(req.url, 'http://127.0.0.1');
       let rel = decodeURIComponent(u.pathname);
       if (rel === '/' || rel === '') rel = '/' + entry;
-      const fp = resolve(join(root, '.' + rel));
-      if (!fp.startsWith(resolve(root))) { res.writeHead(403); res.end('forbidden'); return; }
+      const rootAbs = resolve(root);
+      const fp = resolve(join(rootAbs, '.' + rel));
+      if (fp !== rootAbs && !fp.startsWith(rootAbs + sep)) { res.writeHead(403); res.end('forbidden'); return; }
       const data = await readFile(fp);
       res.writeHead(200, { 'Content-Type': MIME[extname(fp).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
       res.end(data);
@@ -352,15 +353,33 @@ function collectDomMetrics() {
   });
   out.horizontalScrollContainers = { total: scrollers.length, samples: scrollers.slice(0, 10), edgeGestureRiskCount: scrollers.filter((s) => s.edgeGestureRisk).length };
 
-  // ---- 2. 对比度：alpha 合成 + 渐变人工复核（修复静态 getComputedStyle 误判）----
+  // ---- 2. 对比度：alpha 合成 + 渐变人工复核（支持 rgb()/oklch()/color() 等 CSS Color 4）----
   // rgba() 背景或直接读取 backgroundColor 常返回 rgba(0,0,0,0)，必须沿祖先链合成有效背景。
+  let __colorCtx = null;
   function parseColor(str) {
     if (!str) return null;
     const m = String(str).match(/rgba?\(([^)]+)\)/i);
-    if (!m) return null;
-    const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-    if (p.length < 3 || p.some((n) => Number.isNaN(n))) return null;
-    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+    if (m) {
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      if (p.length >= 3 && !p.some((n) => Number.isNaN(n))) {
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      }
+    }
+    // 浏览器原生 canvas 兜底：准确解析 oklch() / oklab() / color(srgb ...) / color-mix()
+    try {
+      if (!__colorCtx) {
+        const c = document.createElement('canvas');
+        c.width = 1; c.height = 1;
+        __colorCtx = c.getContext('2d', { willReadFrequently: true });
+      }
+      if (!__colorCtx) return null;
+      __colorCtx.clearRect(0, 0, 1, 1);
+      __colorCtx.fillStyle = 'rgba(0,0,0,0)';
+      __colorCtx.fillStyle = String(str);
+      __colorCtx.fillRect(0, 0, 1, 1);
+      const d = __colorCtx.getImageData(0, 0, 1, 1).data;
+      return { r: d[0], g: d[1], b: d[2], a: +(d[3] / 255).toFixed(4) };
+    } catch (_) { return null; }
   }
   function over(fg, bg) {
     if (!fg) return bg;
@@ -594,13 +613,30 @@ function collectApca() {
     }
     return +(out * 100).toFixed(1);
   }
+  let __apcaColorCtx = null;
   function parseColor(str) {
     if (!str) return null;
     const m = String(str).match(/rgba?\(([^)]+)\)/i);
-    if (!m) return null;
-    const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-    if (p.length < 3 || p.some(Number.isNaN)) return null;
-    return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+    if (m) {
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      if (p.length >= 3 && !p.some(Number.isNaN)) {
+        return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+      }
+    }
+    try {
+      if (!__apcaColorCtx) {
+        const c = document.createElement('canvas');
+        c.width = 1; c.height = 1;
+        __apcaColorCtx = c.getContext('2d', { willReadFrequently: true });
+      }
+      if (!__apcaColorCtx) return null;
+      __apcaColorCtx.clearRect(0, 0, 1, 1);
+      __apcaColorCtx.fillStyle = 'rgba(0,0,0,0)';
+      __apcaColorCtx.fillStyle = String(str);
+      __apcaColorCtx.fillRect(0, 0, 1, 1);
+      const d = __apcaColorCtx.getImageData(0, 0, 1, 1).data;
+      return [d[0], d[1], d[2], +(d[3] / 255).toFixed(4)];
+    } catch (_) { return null; }
   }
   function over(fg, bg) {
     if (!fg || !bg) return fg || bg;
@@ -1175,13 +1211,21 @@ async function runAxe(page) {
   }
 }
 
-/** 合成点击到下一帧渲染耗时（实验室交互帧延迟）。 */
+/** 合成点击到下一帧渲染耗时（实验室交互帧延迟；避开破坏性按钮）。 */
 async function measureInteractionPaint(page) {
   try {
     return await page.evaluate(() => new Promise((resolve) => {
+      const DESTRUCTIVE = /删除|清空|重置|注销|退出|delete|clear|reset|remove|logout/i;
+      const candidates = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));
+      const btn = candidates.find((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const label = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || '').trim();
+        return !DESTRUCTIVE.test(label);
+      });
+      if (!btn) { resolve(null); return; }
       const t0 = performance.now();
-      const btn = document.querySelector('button, [role="button"], input[type="submit"]');
-      if (btn) btn.click();
+      btn.click();
       requestAnimationFrame(() => requestAnimationFrame(() => {
         resolve(+(performance.now() - t0).toFixed(2));
       }));
@@ -1210,9 +1254,10 @@ function perViewportSafe(t, key) {
   return t.perViewport && t.perViewport[key] ? t.perViewport[key] : null;
 }
 
-/** 生成左右拼接的 verify-comparison.png（用 Playwright 渲染两图，零图像库依赖）。 */
-async function buildComparison(baselineDir, afterDir, outPath, executablePath) {
-  let browser;
+/** 生成左右拼接的 verify-comparison.png（用 Playwright 渲染两图，零图像库依赖，复用现有 browser）。 */
+async function buildComparison(baselineDir, afterDir, outPath, executablePath, existingBrowser = null) {
+  let browser = existingBrowser;
+  let ownsBrowser = false;
   try {
     const { readFile } = await import('node:fs/promises');
     const img = async (dir) => {
@@ -1221,8 +1266,11 @@ async function buildComparison(baselineDir, afterDir, outPath, executablePath) {
     };
     const a = await img(baselineDir), b = await img(afterDir);
     if (!a || !b) return false;
-    const { chromium } = await import('playwright');
-    browser = await chromium.launch({ headless: true, executablePath: executablePath || undefined });
+    if (!browser) {
+      const { chromium } = await import('playwright');
+      browser = await chromium.launch({ headless: true, executablePath: executablePath || undefined });
+      ownsBrowser = true;
+    }
     const page = await browser.newPage({ viewport: { width: 820, height: 900 }, deviceScaleFactor: 1 });
     await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>
       *{box-sizing:border-box}body{margin:0;background:#18181b;color:#f4f4f5;font:14px system-ui}
@@ -1238,7 +1286,7 @@ async function buildComparison(baselineDir, afterDir, outPath, executablePath) {
     await page.close();
     return true;
   } catch (_) { return false; }
-  finally { if (browser) await browser.close(); }
+  finally { if (ownsBrowser && browser) await browser.close(); }
 }
 
 /** 纯 JS 像素级回归差分（pngjs + pixelmatch），生成洋红高亮差异图。 */

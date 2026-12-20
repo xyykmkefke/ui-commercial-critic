@@ -442,9 +442,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     display var(--dur-base) allow-discrete,
     overlay var(--dur-base) allow-discrete;
 }
-.filter-pop[popover] { opacity: 1; transform: scale(1) translateY(0); }
+.filter-pop:popover-open { opacity: 1; transform: scale(1) translateY(0); }
 @starting-style {
-  .filter-pop[popover] { opacity: 0; transform: scale(0.96) translateY(-4px); }
+  .filter-pop:popover-open { opacity: 0; transform: scale(0.96) translateY(-4px); }
 }
 .filter-opt {
   display: block; width: 100%; min-height: 44px; /* H01 热区 */

@@ -40,8 +40,8 @@ function validateSchema(schema, data, path = '$') {
   if (schema.enum && !schema.enum.includes(data)) {
     errs.push(`${path}: 取值 ${JSON.stringify(data)} 不在枚举 ${JSON.stringify(schema.enum)} 中`);
   }
-  if (typeof data === 'string' && typeof schema.minLength === 'number' && data.length < schema.minLength) {
-    errs.push(`${path}: 字符串长度 < ${schema.minLength}`);
+  if (typeof data === 'string' && typeof schema.minLength === 'number' && data.trim().length < schema.minLength) {
+    errs.push(`${path}: 字符串有效长度(trim) < ${schema.minLength}`);
   }
   if (typeof data === 'number' && typeof schema.minimum === 'number' && data < schema.minimum) {
     errs.push(`${path}: 数值 ${data} < 最小值 ${schema.minimum}`);
@@ -125,12 +125,14 @@ async function main() {
   const report = reportR.ok ? reportR.data : null;
   const schema = schemaR.ok ? schemaR.data : null;
 
-  // ---- 指标归一化（优先 gateMetrics，缺失时回退结构字段）----
+  // ---- 指标归一化（优先 gateMetrics，缺失时回退结构字段；缺失一律为 null，绝不 Fail-Open）----
   const gm = (telemetry && telemetry.gateMetrics) || {};
-  const pv = (telemetry && telemetry.perViewport) || {};
+  const pv = (telemetry && telemetry.perViewport) || null;
   const anyOverflow = gm.hasHorizontalOverflow !== undefined
     ? gm.hasHorizontalOverflow
-    : Object.values(pv).some((p) => p.dom && p.dom.overflow && p.dom.overflow.horizontalOverflow);
+    : (pv && Object.values(pv).length > 0
+      ? Object.values(pv).some((p) => p.dom && p.dom.overflow && p.dom.overflow.horizontalOverflow)
+      : null);
   const touchUnder = gm.smallTouchTargets !== undefined
     ? gm.smallTouchTargets
     : (telemetry && telemetry.geometry && telemetry.geometry.touchTargets ? telemetry.geometry.touchTargets.under44 : null);
@@ -139,7 +141,9 @@ async function main() {
     : (telemetry && telemetry.deep ? telemetry.deep.occludedTargets.length : null);
   const consoleErrors = gm.consoleErrors !== undefined
     ? gm.consoleErrors
-    : (telemetry && telemetry.crawl && telemetry.crawl.consoleErrors ? telemetry.crawl.consoleErrors.length : 0);
+    : (telemetry && telemetry.crawl && telemetry.crawl.consoleErrors
+      ? telemetry.crawl.consoleErrors.length
+      : (telemetry ? 0 : null));
   const aes = (telemetry && telemetry.aesthetics) || {};
   const axes = gm.alignmentAxesCount !== undefined ? gm.alignmentAxesCount : aes.alignmentAxesCount;
   const whitespace = gm.whitespaceRatio !== undefined ? gm.whitespaceRatio : aes.whitespaceRatio;
@@ -159,30 +163,45 @@ async function main() {
   const waivers = report && Array.isArray(report.waivers) ? report.waivers : [];
   const missingHooks = staticAudit && Array.isArray(staticAudit.missingHooks) ? staticAudit.missingHooks : null;
 
-  // waiver 机制：允许强模型对「有仓库依据的既定取舍」显式豁免，而不是被迫改严重级别或删缺陷。
+  // waiver 机制：允许对「有仓库依据的既定取舍」显式豁免，但严格禁止通配符匹配与硬阻断豁免。
   const sevRank = { P0: 3, P1: 2, P2: 1 };
-  const tokens = (s) => String(s || '').split(/[\/,，\s]+/).map((x) => x.trim()).filter(Boolean);
+  const NON_WAIVABLE_TOKENS = new Set(['G03', 'H04', 'H05', 'H01', 'A05']);
+  const tokens = (s) => String(s || '')
+    .split(/[\/,，\s]+/)
+    .map((x) => x.trim().toUpperCase())
+    .filter(Boolean);
   const axiomMatches = (a, b) => {
     const ta = tokens(a), tb = tokens(b);
-    return ta.some((x) => tb.some((y) => x === y || x.includes(y) || y.includes(x)));
+    if (!ta.length || !tb.length) return false;
+    return ta.some((x) => tb.includes(x));
   };
-  const isWaived = (f) => waivers.some((w) =>
-    axiomMatches(f.axiomId, w.axiomId)
+  const isNonWaivable = (axiomId) => tokens(axiomId).some((t) => NON_WAIVABLE_TOKENS.has(t));
+  const isValidWaiver = (w) => w && String(w.reason || '').trim().length > 0 && !isNonWaivable(w.axiomId);
+  const isWaived = (f) => !isNonWaivable(f.axiomId) && waivers.some((w) =>
+    isValidWaiver(w)
+    && axiomMatches(f.axiomId, w.axiomId)
     && (!w.selector || !f.selector || w.selector === f.selector)
-    && String(w.reason || '').trim().length > 0
   );
+  const rejectedWaivers = waivers.filter((w) => w && isNonWaivable(w.axiomId));
   const residual = findings.filter((f) => (f.severity === 'P0' || f.severity === 'P1') && !isWaived(f));
   const p0 = residual.filter((f) => f.severity === 'P0').length;
   const p1 = residual.filter((f) => f.severity === 'P1').length;
 
-  // telemetry 自动判定（P0/P1）必须被「同等级以上 finding」或「waiver」覆盖，防止靠降级/遗漏过关
+  // telemetry 自动判定（P0/P1）必须被「同等级以上 finding」或「合法 waiver」覆盖，防止靠降级/遗漏过关
   const verdicts = telemetry && Array.isArray(telemetry.verdicts) ? telemetry.verdicts : [];
   const autoBlocking = verdicts.filter((v) => v.level === 'P0' || v.level === 'P1');
   const unaddressed = autoBlocking.filter((v) => {
     const byFinding = findings.some((f) => axiomMatches(v.code, f.axiomId) && (sevRank[f.severity] || 0) >= (sevRank[v.level] || 0));
-    const byWaiver = waivers.some((w) => axiomMatches(v.code, w.axiomId) && String(w.reason || '').trim().length > 0);
+    const byWaiver = !isNonWaivable(v.code) && waivers.some((w) => {
+      if (!isValidWaiver(w) || !axiomMatches(v.code, w.axiomId)) return false;
+      // 全局 waiver（无 selector）可覆盖自动判定；局部 selector waiver 须有匹配 finding 才算确认
+      if (!w.selector) return true;
+      return findings.some((f) => axiomMatches(v.code, f.axiomId) && f.selector === w.selector);
+    });
     return !byFinding && !byWaiver;
   });
+
+  const baselineMissing = !!(staticAudit && staticAudit.baselineMissing);
 
   // ---- 6 项硬阻断 ----
   const hard = [
@@ -193,25 +212,29 @@ async function main() {
     },
     {
       name: '残余 P0 === 0 且 P1 === 0（waiver 显式记录）',
-      pass: report !== null && p0 === 0 && p1 === 0 && unaddressed.length === 0,
+      pass: report !== null && p0 === 0 && p1 === 0 && unaddressed.length === 0 && rejectedWaivers.length === 0,
       detail: report
-        ? `P0=${p0}, P1=${p1}, waivers=${waivers.length}` + (unaddressed.length ? `, 未处理自动判定=${unaddressed.map((v) => `${v.level}:${v.code}`).join(',')}` : '')
+        ? `P0=${p0}, P1=${p1}, waivers=${waivers.length}`
+          + (rejectedWaivers.length ? `, 非法硬阻断豁免=${rejectedWaivers.map((w) => w.axiomId).join(',')}` : '')
+          + (unaddressed.length ? `, 未处理自动判定=${unaddressed.map((v) => `${v.level}:${v.code}`).join(',')}` : '')
         : '无报告',
     },
     {
       name: '硬功能契约零丢失 (missingHooks === 0)',
-      pass: missingHooks !== null && missingHooks.length === 0,
-      detail: missingHooks === null ? '未找到 static-audit.json' : (missingHooks.length ? JSON.stringify(missingHooks.slice(0, 5)) : 'OK'),
+      pass: missingHooks !== null && !baselineMissing && missingHooks.length === 0,
+      detail: missingHooks === null
+        ? '未找到 static-audit.json'
+        : (baselineMissing ? '缺少 baseline/static-audit.json（--verify 不可跳过基准）' : (missingHooks.length ? JSON.stringify(missingHooks.slice(0, 5)) : 'OK')),
     },
     {
       name: '全视口零横向溢出',
       pass: anyOverflow === false,
-      detail: `hasHorizontalOverflow=${anyOverflow}`,
+      detail: anyOverflow === null ? '缺失 telemetry.json' : `hasHorizontalOverflow=${anyOverflow}`,
     },
     {
       name: '零元素物理遮挡',
       pass: occluded === 0,
-      detail: `occludedTargets=${occluded}`,
+      detail: occluded === null ? '缺失 telemetry.json' : `occludedTargets=${occluded}`,
     },
     {
       name: '主控热区 ≥44px 且无 JS 运行时错误',

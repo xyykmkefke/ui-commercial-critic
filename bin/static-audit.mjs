@@ -105,8 +105,7 @@ function extractContract(texts) {
     addAll(/indexedDB\.open\(\s*['"`]([^'"`]+)['"`]/g, text, dexieDbs);
     addAll(/new\s+Dexie\(\s*['"`]([^'"`]+)['"`]/g, text, dexieDbs);
     addAll(/\.table\(\s*['"`]([^'"`]+)['"`]/g, text, dexieTables);
-    const storesMatch = text.match(/\.stores\s*\(\s*\{([\s\S]*?)\}\s*\)/);
-    if (storesMatch) {
+    for (const storesMatch of text.matchAll(/\.stores\s*\(\s*\{([\s\S]*?)\}\s*\)/g)) {
       for (const line of storesMatch[1].split(',')) {
         const t = line.trim().match(/^['"`]?([A-Za-z0-9_]+)['"`]?\s*:/);
         if (t) dexieTables.add(t[1]);
@@ -174,11 +173,12 @@ function scanCss(cssTexts) {
       if (hardcodedSamples.length < 8) hardcodedSamples.push(colors.slice(0, 4));
     }
 
-    // 非合成层过渡
+    // 非合成层过渡（排除显式 0s / 0ms 无时长过渡）
     for (const re of [/transition\s*:\s*([^;{}]+)/g, /transition-property\s*:\s*([^;{}]+)/g]) {
       let m;
       while ((m = re.exec(clean))) {
         const val = m[1].toLowerCase();
+        if (/transition\s*:/.test(m[0]) && /\b0(\.0+)?m?s\b/.test(val) && !/\b0?\.\d+m?s\b|\b[1-9]\d*(\.\d+)?m?s\b/.test(val)) continue;
         const hit = LAYOUT_PROPS.find((p) => new RegExp(`(^|[\\s,])${p}([\\s,]|$)`).test(val));
         if (hit) {
           nonCompositedTransitions++;
@@ -207,14 +207,15 @@ function scanCss(cssTexts) {
       if (z > 100) { zIndexWars++; if (zSamples.length < 8) zSamples.push(z); }
     }
 
-    // !important 滥用
-    importantCount += (clean.match(/!important/g) || []).length;
+    // !important 滥用（排除 @media (prefers-reduced-motion: reduce) 无障碍标准覆写）
+    const noReducedMotion = removeAtRuleBlocks(clean, (prelude) => /prefers-reduced-motion/i.test(prelude));
+    importantCount += (noReducedMotion.match(/!important/g) || []).length;
 
-    // 反作弊：用 display:none 隐藏交互控件
+    // 反作弊：用 display:none 隐藏交互控件（严格词边界，避免误伤 .meta/.area/.media/.cta）
     const hideRe = /([^{}]+)\{[^{}]*display\s*:\s*none[^{}]*\}/g;
     while ((m = hideRe.exec(clean))) {
       const sel = m[1].toLowerCase();
-      if (/(button|input|select|textarea|\[role|\.btn|\.filter|\.pill|nav|header|a\b)/.test(sel)) hiddenInteractiveRules++;
+      if (/(\bbutton\b|\binput\b|\bselect\b|\btextarea\b|\[role|\.btn\b|\.filter\b|\.pill\b|\bnav\b|\bheader\b|(^|[\s,>+~])a([\s,>+~:.#[]|$))/.test(sel)) hiddenInteractiveRules++;
     }
   }
 
@@ -265,7 +266,7 @@ function scanAntiCheat(texts, css) {
 function diffContract(base, cur) {
   const lost = (a = [], b = []) => a.filter((x) => !b.includes(x));
   const missingHard = [];
-  for (const k of ['storageKeys', 'indexedDB', 'dexieTables', 'hashRoutes', 'coreFunctions']) {
+  for (const k of ['storageKeys', 'indexedDB', 'dexieTables', 'hashRoutes', 'coreFunctions', 'shortcuts']) {
     for (const v of lost(base[k], cur[k])) missingHard.push({ type: k, value: v });
   }
   // 关键事件类型：基线存在且当前归零
@@ -365,6 +366,7 @@ async function main() {
 
   let missingHooks = [], missingViewAnchors = [], importantIncreased = false, hiddenInteractiveIncreased = false;
   let baselineCss = null;
+  let baselineMissing = false;
   if (o.verify) {
     try {
       const baseline = JSON.parse(await readFile(join(outDir, 'baseline', 'static-audit.json'), 'utf8'));
@@ -376,7 +378,10 @@ async function main() {
         importantIncreased = css.importantCount > baselineCss.importantCount;
         hiddenInteractiveIncreased = css.hiddenInteractiveRules > baselineCss.hiddenInteractiveRules;
       }
-    } catch (_) { /* 无基准 */ }
+    } catch (_) {
+      baselineMissing = true;
+      process.stderr.write(`[ui-static] ⚠ 未找到或无法读取基准文件: ${join(outDir, 'baseline', 'static-audit.json')}\n`);
+    }
   }
 
   const result = {
@@ -384,10 +389,11 @@ async function main() {
     projectDir,
     mode: o.verify ? 'verify' : (o.saveBaseline ? 'baseline' : 'scan'),
     filesScanned: files.length,
+    baselineMissing,
     contract,
     missingHooks,
     missingViewAnchors,
-    contractIntact: missingHooks.length === 0,
+    contractIntact: !baselineMissing && missingHooks.length === 0,
     css,
     svelte: { violations: svelteViolations },
     antiCheat: {
@@ -421,10 +427,11 @@ async function main() {
 CSS 架构      : 硬编码色=${c.hardcodedColors.count} 重排过渡=${c.nonCompositedTransitions.count} 不安全hover=${c.unsafeHoverRules.count} z战争=${c.zIndexWars.count} !important=${c.importantCount}
 Svelte 违规   : ${svelteViolations.length} 处
 IME 防护      : ${antiCheat.ime.risky ? '⚠ 有 input 监听但缺 isComposing 防护' : '✓ 无风险'}
-${o.verify ? `硬契约丢失    : ${missingHooks.length} 项 ${missingHooks.length ? '⚠ ' + JSON.stringify(missingHooks.slice(0, 6)) : '✓'}\n视图锚点变化  : ${missingViewAnchors.length} 项（非阻断）` : ''}
+${o.verify ? `硬契约丢失    : ${baselineMissing ? '⚠ 缺少 baseline/static-audit.json（未完成契约比对）' : `${missingHooks.length} 项 ${missingHooks.length ? '⚠ ' + JSON.stringify(missingHooks.slice(0, 6)) : '✓'}`}\n视图锚点变化  : ${missingViewAnchors.length} 项（非阻断）` : ''}
 反作弊        : ${antiCheat.importantIncreased || antiCheat.hiddenInteractiveIncreased ? '⚠ 检测到 !important / display:none 异常增长' : '✓ 正常'}
 [ui-static] 结果: ${staticPath}
 `);
+  if (baselineMissing) process.exitCode = 1;
 }
 
 main().catch((err) => {

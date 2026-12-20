@@ -40,6 +40,7 @@
   border-radius: var(--r-pill);
 }
 .search-field input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; color: var(--text-primary); }
+.search-field:focus-within { outline: 2px solid var(--brand); outline-offset: 2px; }
 .search-field input:focus-visible { outline: none; }
 .search-clear { width: 44px; height: 44px; border: 0; background: transparent; color: var(--text-tertiary); font-size: 18px; }
 
@@ -52,7 +53,7 @@
 }
 .filter-rail::-webkit-scrollbar { display: none; }
 .pill {
-  flex: 0 0 auto; min-height: 36px; padding: 0 var(--sp-4);
+  flex: 0 0 auto; min-height: 44px; padding: 0 var(--sp-4);
   border-radius: var(--r-pill); border: 1px solid var(--border-subtle);
   background: var(--bg-surface); color: var(--text-secondary);
   font-size: var(--fs-caption); font-weight: 600;
