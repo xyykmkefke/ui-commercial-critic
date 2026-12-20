@@ -1772,7 +1772,9 @@ function buildVerdicts(primary, offline) {
   if (d.horizontalScrollContainers && d.horizontalScrollContainers.edgeGestureRiskCount > 0) v.push({ level: 'P1', code: 'A04', issue: `${d.horizontalScrollContainers.edgeGestureRiskCount} 个横向滚动容器存在边缘返回手势冲突` });
   if (d.safeArea && !d.safeArea.viewportFitCover) v.push({ level: 'P1', code: 'A04', issue: 'viewport 未声明 viewport-fit=cover' });
   if (d.transitions && d.transitions.noTransitionCount > 0) v.push({ level: 'P2', code: 'A05', issue: `${d.transitions.noTransitionCount} 个交互元素过渡时长为 0s` });
-  if (p.longTasks && p.longTasks.max > 50) v.push({ level: 'P1', code: 'A01/A05', issue: `最长任务 ${p.longTasks.max}ms (>50ms)` });
+  // 长任务属于分批渲染/主线程预算（A01）；不要与 CLS 的 A05 拼成复合码，
+  // 否则 gatekeeper 的不可豁免 token 判定会把环境冷启动长任务当成硬阻断。
+  if (p.longTasks && p.longTasks.max > 50) v.push({ level: 'P1', code: 'A01', issue: `最长任务 ${p.longTasks.max}ms (>50ms)` });
   if (d.contrast && d.contrast.belowAA > 0) v.push({ level: 'P1', code: 'N08', issue: `${d.contrast.belowAA} 处文本对比度低于 WCAG AA（已做 alpha 合成）` });
   if (d.contrast && d.contrast.gradientManualReview > 0) v.push({ level: 'P2', code: 'N08', issue: `${d.contrast.gradientManualReview} 处渐变背景文本需人工复核对比度` });
   // v2.0 深度探针

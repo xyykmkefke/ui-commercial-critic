@@ -101,6 +101,7 @@ function stateSnapshot() {
     overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     dialogOpen,
     hash: location.hash || '',
+    historyLength: history.length,
     scrollY: Math.round(window.scrollY),
     scrollHeight: document.documentElement.scrollHeight,
     scrollable: document.documentElement.scrollHeight > window.innerHeight + 20,
@@ -178,9 +179,12 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
       }
 
       // 路由返回滚动恢复测试：hash 变化 → goBack → scrollY 是否回到点击前
+      // 仅当点击确实新增了历史条目（history.length 增加）才测；history.replaceState
+      // 只镜像状态、不产生历史，goBack 会离开页面，测出 false 是误报（cyber-egg 实测）。
       let hashChanged = snap.hash !== baseSnap.hash;
+      const historyEntryAdded = snap.historyLength > baseSnap.historyLength;
       let stateScrollRestored = null;
-      if (hashChanged && scrollBefore > 50) {
+      if (hashChanged && historyEntryAdded && scrollBefore > 50) {
         try {
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 5000 });
           await page.waitForTimeout(250);

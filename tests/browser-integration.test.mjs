@@ -210,4 +210,33 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       }
     });
   });
+
+  it('crawler.mjs skips scroll-restore test when hash change came from history.replaceState', async () => {
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+  <button id="go" onclick="history.replaceState(null, '', '#filtered'); document.getElementById('extra').innerHTML='<p>已筛选结果</p>'">筛选</button>
+  <div id="extra"></div>
+  <div style="height: 2000px"></div>
+</body>
+</html>`;
+    await withHtmlServer(html, async (url) => {
+      const browser = await chromium.launch({ headless: true, executablePath: EXECUTABLE });
+      try {
+        const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const page = await ctx.newPage();
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        const result = await exploreStates(page, { target: url, maxClicks: 1 });
+
+        assert.equal(result.explored, 1);
+        assert.equal(result.states[0].hashChanged, true);
+        assert.equal(result.states[0].scrollRestored, null, 'replaceState creates no history entry; goBack test must be skipped');
+        assert.equal(result.scrollRestored, null);
+        await ctx.close();
+      } finally {
+        await browser.close();
+      }
+    });
+  });
 });
