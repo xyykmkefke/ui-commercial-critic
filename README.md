@@ -1,6 +1,6 @@
 # ui-commercial-critic
 
-> **商业级前端 UI/UX 审计与验证编译器（v4.1）** —— 用确定性证据消灭 AI 的「看图幻觉」，用契约锁与硬性放行门禁（Release Gate）防止弱模型重构时丢逻辑、刷分或破坏布局。
+> **商业级前端 UI/UX 审计与验证编译器（v5.1）** —— 用确定性证据消灭 AI 的「看图幻觉」，用契约锁与硬性放行门禁（Release Gate）防止弱模型重构时丢逻辑、刷分或破坏布局。
 
 当前 AI 生成的 Web / 移动端前端普遍带有「极客工具表单 / 学生试验品感（AI Slop）」。更棘手的是：当执行复查与重构的 AI 模型前端审美与综合能力偏弱时，纯文本提示词会导致**看图/读码幻觉**、**审美失控**与**静默改丢业务逻辑**。
 
@@ -141,21 +141,25 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 
 **APCA 验收口径**：写「WCAG AA 0 + axe 0 保底；标准 APCA 分级（正文 ≥75 / 12px ≥50）；探针侧 residual 逐条列出」，不要承诺探针归零——12px 徽章/计数的 Lc 天然低于正文阈值，属设计取舍而非缺陷。
 
-### 已知盲区（软指标专项定位，待修；当前按 waiver 登记，勿误判为应用缺陷）
+### v5.1 口径修复（2026-12-21，接手全修）
 
-来自五仓试点后的独立分析（`frontend-opt/evidence/soft-metrics-20261221.md` §5）。这些是探针用单一启发式代换真实语义造成的假阳性，**应用侧无需改**：
-
-| 盲区 | 误判来源 | 真实语义 / 修法方向 |
+| 盲区 | 原误判 | v5.1 处置 |
 |---|---|---|
-| 二段确认的 Esc | `crawler.mjs:174-178` 只按一次 Esc | 首次 Esc 弹确认条、二次才取消；应识别确认态再判定（加 `confirmPending` 字段） |
-| roving tabindex 的阅读顺序 | `probe.mjs:834-844` 按 DOM 序 | DOM 序 ≠ Tab 序；应采样真实连续 Tab 焦点坐标，或跳过 `tabindex=-1` |
-| fixed/sticky 热区拥挤 | `probe.mjs:795-831` 不排除 fixed、不模拟滚动 | 固定底栏相邻标签 gap 0、底栏∩未滚卡属平台惯例且可逆；应单列 `chromeOverlap` |
-| 零过渡（`noTransitionCount`） | `probe.mjs:243-256` 把 `0s` 当缺陷 | 部分仓的 verify 宪章要求全站无 transition；应由 `motionPolicy: hard-cut` 声明跳过 A05 |
-| 渐变背景文本 | `probe.mjs:663-703` 遇 `backgroundImage` 直接跳过 | 应按最坏相位 alpha 合成后判定，或支持 `data-apca-reviewed` 引入人工结论 |
-| 长任务单次 50ms 阈值 | `probe.mjs:1794` 单样本硬阈值 | 冷启动噪声区间 51–94ms；应 3 次取 `p50(max)` 且 `tbt>50` 才报 A01 |
-| APCA 样本截断 12 条 | `probe.mjs:706` `samples.slice(0,12)` | 残余 17 条只留 12，报告分解不自洽；应提到 50 并加 `belowThresholdBySelector` 直方图 |
+| 二段确认的 Esc | 只按一次 Esc，记账浮层首 Esc 弹确认条被判「关不掉」 | `crawler.mjs` 识别确认态并补按一次，写 `escapeAction='confirm-cancelled'`；`probe` 不再把该态判 N03-State |
+| 滚动内容被 fixed chrome 遮挡 | 中心点落在固定底栏即报 P0，即使滚动可达 | `collectDeepGeometry()` 把中心点裁剪到滚动容器可见区；fixed/sticky 覆盖时试 `scrollIntoView` 复测，另记 `scrollRemediableOcclusions` |
+| roving tabindex / 网格阅读顺序 | 按 DOM 序比坐标，160/234 处撕裂 | `sampleKeyboardTabOrder()` 用真实连续 Tab 焦点采样；DOM 序结果保留在 `domOrderReadingOrderViolations` 供对照 |
+| 长任务单次 50ms 阈值 | 冷启动 51–94ms 噪声误报 A01 | 3 次冷启动取 `p50(max)`，写入 `runtime.longTasks.coldStartSamples` / `p50Max` |
+| 非文本对比度 1.4.11 | 无信号 | `nonTextContrast` 采样控件边框 / 内联图标 stroke/fill 对有效背景的 WCAG 对比度（<3:1），仅作信号不阻断 |
 
-> 本轮未改探针核心逻辑：改这些会改变五仓已通过的验收基线口径，需连同证据重跑。上述条目是**解读读数时的已知限制**，不是待办 bug。
+> 4 条回归测试见 `tests/probe-v51.test.mjs`，二段确认测试见 `tests/crawler-escape.test.mjs`。改口径会改变五仓基线，重跑证据见 `frontend-opt/evidence/takeover-20261221/final-*/`。
+
+### 剩余已知盲区（未改，按 waiver 登记）
+
+| 盲区 | 误判来源 | 说明 |
+|---|---|---|
+| 零过渡（`noTransitionCount`） | `probe.mjs` 把 `0s` 当缺陷 | 部分仓的 verify 宪章要求全站无 transition；应由 `motionPolicy: hard-cut` 声明跳过 A05 |
+| 渐变背景文本 | `collectApca()` 遇 `backgroundImage` 直接跳过 | 按最坏相位 alpha 合成后判定，或支持 `data-apca-reviewed` |
+| APCA 样本截断 12 条 | `apca.samples.slice(0,12)` | 只影响样本分解，不影响 `belowThreshold` 总数；可提到 50 并加直方图 |
 
 ## 作为 Agent Skill 接入主流 AI IDE
 

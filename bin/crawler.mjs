@@ -66,6 +66,38 @@ function clickCandidate({ sel, tag, text, index = 0 }) {
   return true;
 }
 
+/**
+ * 二段确认态检测（页面内执行）：识别"确认条 / 撤销条 / alertdialog"等二次确认 UI。
+ *
+ * 用途：区分两种 Escape 语义——
+ *   1) 一次性关闭浮层；
+ *   2) 首次 Esc 弹出确认条，二次 Esc 取消确认但编辑器仍打开（如 cyber-egg「记一笔」）。
+ * 只返回可见元素；与 stateSnapshot 的可见性口径保持一致（hidden / display:none /
+ * visibility:hidden / opacity:0 / 零尺寸均视为不可见）。
+ */
+function confirmStateSnapshot() {
+  const CONFIRM_RE = /确定|确认|是否|取消|撤销|放弃|真的要|确定要|discard|confirm|undo|are you sure|sure\?/i;
+  // 覆盖常见确认条容器：alertdialog、confirm/undo 类、toast/snackbar、banner。
+  const SEL = '[role="alertdialog"], [class*="confirm"], [class*="undo"], [class*="toast"], [class*="snackbar"], [class*="banner"]';
+  for (const el of Array.from(document.querySelectorAll(SEL))) {
+    if (el.hasAttribute('hidden') || el.closest('[hidden]')) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    const role = el.getAttribute('role') || '';
+    const text = (el.textContent || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (role === 'alertdialog' || CONFIRM_RE.test(text)) {
+      return {
+        confirmVisible: true,
+        evidence: { tag: el.tagName.toLowerCase(), role, text, className: cls.slice(0, 60) },
+      };
+    }
+  }
+  return { confirmVisible: false, evidence: null };
+}
+
 /** DOM 骨架指纹：只取标签+类名结构，忽略文本内容，用于状态去重。 */
 function domFingerprint() {
   function walk(node, depth) {
@@ -169,13 +201,38 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
         try { await page.screenshot({ path: join(outDir, shot), fullPage: false }); } catch (_) { /* 忽略 */ }
       }
 
-      // 可逆性测试：浮层打开后按 Escape 是否关闭
+      // 可逆性测试：浮层打开后按 Escape 是否关闭。
+      // 二段确认语义（cyber-egg「记一笔」实测）：首次 Esc 弹确认条、二次 Esc 取消确认，
+      // 但编辑器仍打开——此时浮层确实未被关闭（escapeClosed=false），却不该判为
+      // "Escape 关不掉浮层"。用 escapeAction 区分，避免 N03-State 假阳性。
       let escapeClosed = null;
+      let escapeAction = null;
       if (snap.dialogOpen) {
         await page.keyboard.press('Escape');
         await page.waitForTimeout(180);
         const after = await page.evaluate(stateSnapshot);
         escapeClosed = !after.dialogOpen;
+
+        if (!escapeClosed) {
+          // 首次 Esc 未关闭浮层：探测是否进入二段确认态，是则补一次 Esc 取消确认。
+          const confirm = await page.evaluate(confirmStateSnapshot);
+          if (confirm.confirmVisible) {
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(180);
+            const after2 = await page.evaluate(stateSnapshot);
+            const after2Confirm = await page.evaluate(confirmStateSnapshot);
+            escapeClosed = !after2.dialogOpen;
+            if (escapeClosed) {
+              escapeAction = 'confirm-then-closed';
+            } else if (!after2Confirm.confirmVisible) {
+              // 确认条已被二次 Esc 取消，但底层编辑器仍打开：非"关闭浮层"，不是缺陷。
+              escapeAction = 'confirm-cancelled';
+            } else {
+              // 确认条仍在：二次 Esc 未生效，保留 escapeClosed=false 供裁判判为失败。
+              escapeAction = 'confirm-still-pending';
+            }
+          }
+        }
       }
 
       // 路由返回滚动恢复测试：hash 变化 → goBack → scrollY 是否回到点击前
@@ -202,6 +259,8 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
         overflow: snap.overflow,
         dialogOpen: snap.dialogOpen,
         escapeClosed,
+        // 仅在检测到二段确认路径时追加，保持普通一次性 Esc 状态的字段结构不变。
+        ...(escapeAction ? { escapeAction } : {}),
         hashChanged,
         scrollRestored: stateScrollRestored,
         newConsoleErrors: consoleErrors.slice(errorsBefore).slice(0, 5),

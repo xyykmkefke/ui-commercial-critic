@@ -1,6 +1,6 @@
 {
   "name": "ui-commercial-critic",
-  "version": "4.1.0",
+  "version": "5.1.0",
   "description": "商业级前端 UI/UX 审计与验证编译器：确定性仿真 + SoM/APCA/Axe + 计算美学 + 静态契约审计 + 硬性放行门禁。",
   "type": "module",
   "private": true,

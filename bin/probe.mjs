@@ -24,10 +24,18 @@ import { createServer } from 'node:http';
 import process from 'node:process';
 import { exploreStates } from './crawler.mjs';
 
-const VERSION = '4.1.0';
+const VERSION = '5.1.0';
 const DEFAULT_OUT = './.ui-audit';
 const NAV_TIMEOUT = 30_000;
 const FIXED_TIME = new Date('2026-06-15T12:00:00.000Z');
+
+/** 中位数：长任务改三次冷启动 p50(max)，消除单次 51–94ms 噪声。 */
+function median(values) {
+  const nums = (values || []).filter((n) => typeof n === 'number' && Number.isFinite(n)).slice().sort((a, b) => a - b);
+  if (!nums.length) return 0;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 ? nums[mid] : Math.round((nums[mid - 1] + nums[mid]) / 2);
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
@@ -539,21 +547,66 @@ function collectDeepGeometry() {
     if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) return false;
     return true;
   };
+  // v5.1：中心点必须落在祖先滚动/裁剪容器的可见区内；容器外被裁掉的部分不算遮挡。
+  // 例：cyber-egg 的横向滚动分册条里，超出 viewbar 的 chip 中心落在右侧筛选按钮上，
+  // 但用户横向滚动即可完整触达，不是物理遮挡。
+  const clippedRect = (el) => {
+    const r = el.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    let cur = el.parentElement;
+    while (cur && cur !== document.documentElement) {
+      const cs = getComputedStyle(cur);
+      if (/(hidden|auto|scroll|clip)/.test(cs.overflowX + ' ' + cs.overflowY)) {
+        const cr = cur.getBoundingClientRect();
+        left = Math.max(left, cr.left); right = Math.min(right, cr.right);
+        top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom);
+      }
+      cur = cur.parentElement;
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
   const occludedTargets = [];
+  const scrollRemediableOcclusions = [];
   for (const el of clickable) {
     if (!isActuallyRendered(el)) continue;
-    const r = el.getBoundingClientRect();
+    const r = clippedRect(el);
+    if (r.width < 2 || r.height < 2) continue; // 完全被裁剪的控件不计
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) continue;
     const hits = document.elementsFromPoint(cx, cy);
     const top = hits[0];
     if (top && top !== el && !el.contains(top) && !top.contains(el)) {
-      occludedTargets.push({
+      // v5.1：固定/吸顶 chrome（底栏、页头）覆盖滚动内容中心时，若滚动即可让目标露出，
+      // 不算物理遮挡（WCAG 2.4.11 的「可滚动到达」）；尝试滚动到视口中心后复测。
+      const isFixedChrome = (node) => {
+        let cur = node;
+        while (cur && cur !== document.documentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+      let scrollRemediable = false;
+      if (isFixedChrome(top)) {
+        const prevX = window.scrollX, prevY = window.scrollY;
+        try {
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          const rr = el.getBoundingClientRect();
+          const hits2 = document.elementsFromPoint(rr.left + rr.width / 2, rr.top + rr.height / 2);
+          const top2 = hits2[0];
+          scrollRemediable = !!top2 && (top2 === el || el.contains(top2) || top2.contains(el));
+        } catch (_) { /* 忽略 */ }
+        window.scrollTo(prevX, prevY);
+      }
+      const item = {
         selector: pathOf(el),
         text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30),
         topHit: pathOf(top),
         badgeHint: '见 somMap 中同 selector 的 id',
-      });
+      };
+      if (scrollRemediable) { item.remedy = 'scrollIntoView'; scrollRemediableOcclusions.push(item); }
+      else occludedTargets.push(item);
     }
   }
 
@@ -596,7 +649,7 @@ function collectDeepGeometry() {
     gapSamples: gaps.slice(0, 10),
   };
 
-  return { occludedTargets, unhandledTextOverflow, alignmentEntropy };
+  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, alignmentEntropy };
 }
 
 /** 基于有效背景合成计算 APCA，按字号/字重给出 Lc 阈值。 */
@@ -716,6 +769,105 @@ function collectApca() {
   return result;
 }
 
+/**
+ * v5.1：WCAG 1.4.11 非文本对比度信号（仅提示，不阻断门禁）。
+ * 量交互控件边框与内联图标的 stroke/fill 对其有效背景的 WCAG 对比度，阈值 3:1。
+ * 注意：装饰性边框可能天然低于 3:1，因此只产信号与样本，由审计员结合语义判定。
+ */
+function collectNonTextContrast() {
+  let ctx = window.__ncColorCtx;
+  if (!ctx) {
+    const c = document.createElement('canvas'); c.width = c.height = 1;
+    ctx = c.getContext('2d', { willReadFrequently: true });
+    window.__ncColorCtx = ctx;
+  }
+  function parseColor(str) {
+    try {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0)';
+      ctx.fillStyle = String(str);
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0], d[1], d[2], +(d[3] / 255).toFixed(4)];
+    } catch (_) { return null; }
+  }
+  function over(fg, bg) {
+    if (!fg || !bg) return fg || bg;
+    const a = Math.max(0, Math.min(1, fg[3]));
+    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+  }
+  function lum(rgb) {
+    const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2]);
+  }
+  function ratio(a, b) {
+    const l1 = lum(a), l2 = lum(b);
+    return +((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2);
+  }
+  function effectiveBg(el) {
+    const layers = [];
+    let cur = el, complex = false;
+    while (cur && cur.nodeType === 1) {
+      const cs = getComputedStyle(cur);
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') complex = true;
+      if (cs.backdropFilter && cs.backdropFilter !== 'none') complex = true;
+      const c = parseColor(cs.backgroundColor);
+      if (c && c[3] > 0) layers.push(c);
+      cur = cur.parentElement;
+    }
+    const body = parseColor(getComputedStyle(document.body).backgroundColor);
+    let base = body && body[3] >= 1 ? body : [255, 255, 255, 1];
+    for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base);
+    return { rgb: base, complex };
+  }
+  function pathOf(el) {
+    let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+    if (el.id) seg += '#' + el.id;
+    else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+    return seg;
+  }
+  const SEL = 'button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])';
+  const out = { checked: 0, below3to1: 0, complexManualReview: 0, samples: [] };
+  for (const el of document.querySelectorAll(SEL)) {
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) continue;
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+    out.checked++;
+    const { rgb: bg, complex } = effectiveBg(el);
+    if (complex) { out.complexManualReview++; continue; }
+    const candidates = [];
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const w = parseFloat(cs[`border${side}Width`]) || 0;
+      const style = cs[`border${side}Style`];
+      if (w <= 0 || style === 'none') continue;
+      const c = parseColor(cs[`border${side}Color`]);
+      if (c && c[3] > 0) candidates.push({ kind: `border-${side.toLowerCase()}`, color: c, raw: cs[`border${side}Color`] });
+    }
+    for (const svg of el.querySelectorAll('svg')) {
+      const scs = getComputedStyle(svg);
+      const stroke = parseColor(scs.stroke);
+      if (stroke && stroke[3] > 0 && (parseFloat(scs.strokeWidth) || 0) > 0) candidates.push({ kind: 'svg-stroke', color: stroke, raw: scs.stroke });
+      const fill = parseColor(scs.fill);
+      if (fill && fill[3] > 0 && scs.fill !== 'none') candidates.push({ kind: 'svg-fill', color: fill, raw: scs.fill });
+    }
+    const bad = candidates.filter((x) => ratio(over(x.color, bg), bg) < 3);
+    if (bad.length) {
+      out.below3to1++;
+      if (out.samples.length < 12) {
+        const x = bad[0];
+        out.samples.push({
+          selector: pathOf(el),
+          text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 24),
+          kind: x.kind, value: x.raw, bg: `rgb(${bg.map(Math.round).join(',')})`,
+          contrast: ratio(over(x.color, bg), bg), threshold: 3,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* v4.0：光学对齐 / 微排印 / 人机工学（热区拥挤、阅读顺序）               */
 /* ------------------------------------------------------------------ */
@@ -809,12 +961,25 @@ function collectOpticalAndErgonomics() {
     }
     return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   };
+  const isFixedChrome = (el) => {
+    let cur = el;
+    while (cur && cur !== document.documentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
   const clickables = Array.from(document.querySelectorAll('button, a, input, select, [role="button"]')).filter(visible);
   const crowdedTouchTargets = [];
+  let fixedChromeOverlapCount = 0;
   for (let i = 0; i < clickables.length; i++) {
     for (let j = i + 1; j < clickables.length; j++) {
       const a = clickables[i], b = clickables[j];
       if (a.contains(b) || b.contains(a)) continue;
+      // fixed/sticky chrome（底栏、页头）与滚动内容天然可能贴边且可滚动到达，
+      // 不算误触拥挤；单独计数供审计引用（已知盲区口径）。
+      if (isFixedChrome(a) || isFixedChrome(b)) { fixedChromeOverlapCount++; continue; }
       const ra = clippedRect(a), rb = clippedRect(b);
       if (ra.width < 2 || ra.height < 2 || rb.width < 2 || rb.height < 2) continue; // 完全被裁剪的不计
       const dx = Math.max(0, Math.max(ra.left - rb.right, rb.left - ra.right));
@@ -863,6 +1028,7 @@ function collectOpticalAndErgonomics() {
     distinctFontSizesFlag: distinctFontSizes > 5,
     crowdedTouchTargets: crowdedTouchTargets.slice(0, 12),
     crowdedTouchTargetCount: crowdedTouchTargets.length,
+    fixedChromeOverlapCount,
     readingOrderViolations,
     readingOrderSamples,
     inlineLinkSmall,
@@ -1342,6 +1508,82 @@ async function measureInteractionPaint(page) {
   } catch (_) { return null; }
 }
 
+/**
+ * v5.1：真实 Tab 顺序采样（WCAG 2.4.3）。
+ * 旧口径按 DOM 顺序比较坐标，roving tabindex / 网格会把「不可 Tab 到的兄弟节点」算成撕裂。
+ * 本函数用真实 page.keyboard.press('Tab') 逐站采样 activeElement，再按视觉坐标比较：
+ * 只统计浏览器实际会送达焦点的元素，天然跳过 tabindex=-1 / 隐藏 / disabled。
+ */
+async function sampleKeyboardTabOrder(page, maxTabs = 60) {
+  const result = { method: 'keyboard-tab', sampled: 0, violations: 0, samples: [], sequence: [], truncated: false };
+  try {
+    await page.evaluate(() => { window.scrollTo(0, 0); document.body.focus?.(); });
+    const seen = new Set();
+    for (let i = 0; i < maxTabs; i++) {
+      await page.keyboard.press('Tab');
+      const item = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body || el === document.documentElement) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.width < 2 || r.height < 2 || cs.visibility === 'hidden') return null;
+        let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+        if (el.id) seg += '#' + el.id;
+        else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+        // 焦点会把横向滚动容器滚到目标：把祖先 scrollLeft/Top 加回坐标，
+        // 否则「已过期 → 待复核」会因容器滚动被误判为视觉顺序倒退。
+        let scrollLeft = 0, scrollTop = 0, fixedChrome = false, scrollKey = '';
+        let cur = el;
+        while (cur && cur !== document.documentElement) {
+          const pcs = getComputedStyle(cur);
+          if (pcs.position === 'fixed' || pcs.position === 'sticky') fixedChrome = true;
+          if (/(auto|scroll)/.test(pcs.overflowX)) {
+            scrollLeft += cur.scrollLeft || 0;
+            scrollKey += `${cur.tagName}.${cur.className || ''}|`;
+          }
+          if (/(auto|scroll)/.test(pcs.overflowY)) scrollTop += cur.scrollTop || 0;
+          cur = cur.parentElement;
+        }
+        return {
+          selector: seg,
+          text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 16),
+          x: r.left + window.scrollX, // 视口坐标：跨滚动容器比较必须用实际可见位置
+          contentX: r.left + window.scrollX + scrollLeft, // 同一滚动容器内用内容坐标，避免焦点自动滚动误判
+          y: r.top + window.scrollY + scrollTop,
+          fixedChrome, scrollKey,
+          width: r.width, height: r.height,
+        };
+      });
+      if (!item) break;
+      // 焦点循环回到首站 → 收束，避免无限 Tab
+      const key = `${item.selector}|${item.text}|${Math.round(item.x)}|${Math.round(item.y)}`;
+      if (seen.has(key)) break;
+      seen.add(key);
+      result.sequence.push(item);
+      if (result.sequence.length >= 2) {
+        const a = result.sequence[result.sequence.length - 2], b = item;
+        // 固定底栏 / 吸顶页头与内容之间的「视觉顺序」不可比（底栏 DOM 在前、视觉在下），
+        // 跳过这类跨 chrome 边界，避免把平台惯例判成 WCAG 2.4.3 撕裂。
+        if (a.fixedChrome || b.fixedChrome) continue;
+        const sameRow = Math.abs(a.y - b.y) <= 12;
+        // 同一横向滚动容器里，焦点会把容器滚到目标：用内容坐标比；跨容器用视口坐标。
+        const ax = a.scrollKey && a.scrollKey === b.scrollKey ? a.contentX : a.x;
+        const bx = a.scrollKey && a.scrollKey === b.scrollKey ? b.contentX : b.x;
+        const wrong = sameRow ? (bx < ax - 12) : (b.y < a.y - 12);
+        if (wrong) {
+          result.violations++;
+          if (result.samples.length < 6) result.samples.push({ prev: `${a.selector}:${a.text}`, next: `${b.selector}:${b.text}`, prevY: Math.round(a.y), nextY: Math.round(b.y), prevX: Math.round(a.x), nextX: Math.round(b.x) });
+        }
+      }
+    }
+    result.sampled = result.sequence.length;
+    result.truncated = result.sampled >= maxTabs;
+    // 还原基态：Tab 后的焦点/滚动不得污染后续压测
+    await page.evaluate(() => { window.scrollTo(0, 0); document.activeElement?.blur?.(); });
+  } catch (_) { /* 采样失败回退 DOM 序 */ }
+  return result;
+}
+
 /** 从 telemetry 抽取用于前后对比的确定性指标。 */
 function extractMetrics(t) {
   const g = t.geometry || {}, r = t.runtime || {}, p = perViewportSafe(t, 'mobile-390') || {};
@@ -1505,11 +1747,13 @@ async function main() {
   const perViewport = {};
   let browser;
   let offline = null;
+  let coldStartLongTasks = [];
+  let longTaskP50 = 0;
 
   try {
     browser = await chromium.launch({ headless: true, executablePath: opts.executable || undefined });
 
-    // ---- 1. 冷启动首帧（移动端视口，DPR=2）----
+    // ---- 1. 冷启动首帧 + 3 次 p50(max) 长任务采样（移动端视口，DPR=2）----
     const coldCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 2,
@@ -1520,13 +1764,25 @@ async function main() {
     await coldCtx.addInitScript(installObservers);
     const coldPage = await coldCtx.newPage();
     try {
-      await coldPage.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
-      await coldPage.screenshot({ path: join(outDir, '01-cold-start.png') });
-      shots.push('01-cold-start.png');
+      for (let i = 0; i < 3; i++) {
+        if (i === 0) await coldPage.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+        else await coldPage.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeout });
+        if (i === 0) {
+          await coldPage.screenshot({ path: join(outDir, '01-cold-start.png') });
+          shots.push('01-cold-start.png');
+        }
+        await coldPage.waitForTimeout(350);
+        const max = await coldPage.evaluate(() => {
+          const S = window.__uiAudit || { longTasks: [] };
+          return (S.longTasks || []).reduce((m, t) => Math.max(m, t.duration || 0), 0);
+        });
+        coldStartLongTasks.push(max);
+      }
     } catch (err) {
       process.stderr.write(`[ui-probe] 冷启动抓拍失败: ${err.message}\n`);
     }
     await coldCtx.close();
+    longTaskP50 = median(coldStartLongTasks);
 
     // ---- 1/2/3. 多视口截图 + 运行时采集 + 几何量化 ----
     for (const vp of VIEWPORTS) {
@@ -1620,7 +1876,7 @@ async function main() {
         }
 
         // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
-        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null, uxAudit = null;
+        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null, uxAudit = null, nonTextContrast = null;
         if (vp.key === '02-mobile-390') {
           const som = await page.evaluate(buildSoM);
           await page.screenshot({ path: join(outDir, '02b-mobile-som.png') });
@@ -1633,9 +1889,17 @@ async function main() {
           aesthetics = await page.evaluate(collectAesthetics);
           pipeline = await page.evaluate(collectPipelineAudit);
           ergonomics = await page.evaluate(collectOpticalAndErgonomics);
+          // v5.1：用真实键盘 Tab 顺序覆盖 DOM 序口径，消除 roving tabindex / 网格误报
+          const tabOrder = await sampleKeyboardTabOrder(page);
+          ergonomics.domOrderReadingOrderViolations = ergonomics.readingOrderViolations;
+          ergonomics.keyboardTabOrder = tabOrder;
+          ergonomics.readingOrderViolations = tabOrder.sampled ? tabOrder.violations : ergonomics.readingOrderViolations;
+          ergonomics.readingOrderSamples = tabOrder.sampled ? tabOrder.samples : ergonomics.readingOrderSamples;
+          ergonomics.readingOrderMethod = tabOrder.sampled ? 'keyboard-tab' : 'dom-order-fallback';
           storageKeys = await page.evaluate(collectStorageKeys);
           dataState = await page.evaluate(detectDataState);
           uxAudit = await page.evaluate(collectUxAudit);
+          nonTextContrast = await page.evaluate(collectNonTextContrast);
           // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
           try {
             crawl = await exploreStates(page, { outDir, target, maxClicks: 6 });
@@ -1649,7 +1913,7 @@ async function main() {
             await page.waitForTimeout(300);
           } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit, nonTextContrast };
 
         // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
@@ -1764,7 +2028,7 @@ async function main() {
       viewports: VIEWPORTS.map((v) => ({ label: v.label, size: `${v.width}x${v.height}`, dpr: v.dpr })),
       note: '所有数值均由无头浏览器客观测量，Agent 必须直接引用本文件，禁止凭截图编造数字',
     },
-    runtime: primary.perf || null,
+    runtime: primary.perf ? { ...primary.perf, longTasks: { ...(primary.perf.longTasks || {}), coldStartSamples: coldStartLongTasks, p50Max: longTaskP50 } } : null,
     geometry: primary.dom || null,
     stress: primary.stress || null,
     somMap: primary.somMap || null,
@@ -1777,11 +2041,12 @@ async function main() {
     storageKeys: primary.storageKeys || null,
     dataState: primary.dataState || null,
     uxAudit: primary.uxAudit || null,
+    nonTextContrast: primary.nonTextContrast || null,
     crawl: primary.crawl || null,
     offline: offline || null,
     gateMetrics,
     perViewport,
-    verdicts: buildVerdicts(primary, offline),
+    verdicts: buildVerdicts(primary, offline, longTaskP50),
   };
 
   const telemetryPath = join(outDir, 'telemetry.json');
@@ -1862,7 +2127,7 @@ async function main() {
   }
 }
 
-function buildVerdicts(primary, offline) {
+function buildVerdicts(primary, offline, longTaskP50 = null) {
   const v = [];
   const d = primary.dom || {};
   const p = primary.perf || {};
@@ -1877,7 +2142,9 @@ function buildVerdicts(primary, offline) {
   if (d.transitions && d.transitions.noTransitionCount > 0) v.push({ level: 'P2', code: 'A05', issue: `${d.transitions.noTransitionCount} 个交互元素过渡时长为 0s` });
   // 长任务属于分批渲染/主线程预算（A01）；不要与 CLS 的 A05 拼成复合码，
   // 否则 gatekeeper 的不可豁免 token 判定会把环境冷启动长任务当成硬阻断。
-  if (p.longTasks && p.longTasks.max > 50) v.push({ level: 'P1', code: 'A01', issue: `最长任务 ${p.longTasks.max}ms (>50ms)` });
+  // v5.1：长任务用 3 次冷启动 p50(max) 判定；p50 缺失时回退旧单次 max
+  const longTaskMax = typeof longTaskP50 === 'number' ? longTaskP50 : (p.longTasks && typeof p.longTasks.p50Max === 'number' ? p.longTasks.p50Max : (p.longTasks ? p.longTasks.max : 0));
+  if (longTaskMax > 50) v.push({ level: 'P1', code: 'A01', issue: `最长任务 p50=${longTaskMax}ms (>50ms)` });
   if (d.contrast && d.contrast.belowAA > 0) v.push({ level: 'P1', code: 'N08', issue: `${d.contrast.belowAA} 处文本对比度低于 WCAG AA（已做 alpha 合成）` });
   if (d.contrast && d.contrast.gradientManualReview > 0) v.push({ level: 'P2', code: 'N08', issue: `${d.contrast.gradientManualReview} 处渐变背景文本需人工复核对比度` });
   // v2.0 深度探针
@@ -1900,7 +2167,9 @@ function buildVerdicts(primary, offline) {
   if (cr.states) {
     const occluded = cr.states.filter((s) => s.overflow).length;
     if (occluded > 0) v.push({ level: 'P0', code: 'A03', issue: `${occluded} 个交互态出现横向溢出` });
-    const noEscape = cr.states.filter((s) => s.escapeClosed === false).length;
+    // v5.1：二段确认浮层首 Esc 只弹确认条、二次 Esc 取消确认，属于有效可逆路径，
+    // 不按「Esc 无法关闭」判失败（crawler 会标注 escapeAction='confirm-cancelled'）。
+    const noEscape = cr.states.filter((s) => s.escapeClosed === false && s.escapeAction !== 'confirm-cancelled').length;
     if (noEscape > 0) v.push({ level: 'P1', code: 'N03-State', issue: `${noEscape} 个浮层按 Escape 无法关闭` });
     if (cr.scrollRestored === false) v.push({ level: 'P1', code: 'N03-State', issue: 'Hash 路由返回后滚动位置被重置' });
     if (cr.consoleErrors && cr.consoleErrors.length > 0) v.push({ level: 'P2', code: 'A03', issue: `交互漫游产生 ${cr.consoleErrors.length} 条控制台错误` });
@@ -1963,6 +2232,7 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 ── v5.0 交互体验（I01–I08）────────────────────────────────
 输入字号<16 : ${t.uxAudit ? t.uxAudit.inputFontSmallCount + '/' + t.uxAudit.inputCount + ' 个输入控件' : 'N/A'}   aria-live: ${t.uxAudit ? t.uxAudit.ariaLiveCount : 'N/A'}   skipLink: ${t.uxAudit ? (t.uxAudit.skipLink ? '✓ 有' : '— 无') : 'N/A'}
 输入属性    : ${t.uxAudit ? 'inputmode=' + t.uxAudit.inputsWithInputmode + ' autocomplete=' + t.uxAudit.inputsWithAutocomplete + ' / ' + t.uxAudit.inputTotal + ' 输入框' : 'N/A'}
+非文本对比  : ${t.nonTextContrast ? t.nonTextContrast.below3to1 + '/' + t.nonTextContrast.checked + ' 处 <3:1（信号，不阻断）' : 'N/A'}
 文本间距    : ${s.textSpacing ? (s.textSpacing.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 2000条克隆  : ${s.overflow && typeof s.overflow.tbtDeltaMs === 'number' ? '新增 TBT ' + s.overflow.tbtDeltaMs + 'ms' : 'N/A'}
