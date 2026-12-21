@@ -1129,7 +1129,8 @@ function collectUxAudit() {
   // 2) 状态播报区域（WCAG 4.1.3 / N01）
   const ariaLiveCount = document.querySelectorAll('[aria-live], [role="status"], [role="alert"]').length;
 
-  // 3) 跳过导航（WCAG 2.4.1）
+  // 3) 跳过导航（WCAG 2.4.1）：只认 skip-link 语义（class/id/文案/锚点），不把「跳过」业务文案当信号
+  const SKIP_RE = /skip[\s-]?link|skiplink|skip\s+to\s+(?:main|content)|跳到主(?:要)?内容|跳至正文|跳到[^\s]{0,8}列表|跳过导航|前往主(?:要)?内容/i;
   let skipLink = false;
   const focusables = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(visible);
   const first = focusables[0];
@@ -1137,10 +1138,16 @@ function collectUxAudit() {
     const txt = (first.textContent || '').trim().slice(0, 40);
     const aria = first.getAttribute('aria-label') || '';
     const href = first.getAttribute('href') || '';
-    if (/skip|跳过|跳到|跳至|前往正文|主要内容/i.test(`${txt} ${aria} ${href}`) || /^#(main|content|grid|list|app)$/i.test(href)) skipLink = true;
+    const cls = typeof first.className === 'string' ? first.className : '';
+    const id = first.id || '';
+    if (SKIP_RE.test(`${txt} ${aria} ${href} ${cls} ${id}`) || /^#(main|content|grid|list|app)$/i.test(href)) skipLink = true;
   }
   if (!skipLink) {
-    skipLink = Array.from(document.querySelectorAll('a[href^="#"]')).some((a) => /skip|跳过|跳到|跳至|前往正文|主要内容/i.test(`${(a.textContent || '').trim()} ${a.getAttribute('aria-label') || ''}`));
+    skipLink = Array.from(document.querySelectorAll('a[href^="#"], button')).some((a) => {
+      const cls = typeof a.className === 'string' ? a.className : '';
+      return /^#(main|content|grid|list|app)$/i.test(a.getAttribute('href') || '')
+        || SKIP_RE.test(`${(a.textContent || '').trim().slice(0, 40)} ${a.getAttribute('aria-label') || ''} ${cls} ${a.id || ''}`);
+    });
   }
 
   // 4) 输入属性覆盖（WCAG 1.3.5 / 移动键盘优化）

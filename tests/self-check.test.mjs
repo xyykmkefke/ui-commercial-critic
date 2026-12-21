@@ -257,6 +257,14 @@ describe('static-audit.mjs accuracy & fail-closed checks', () => {
       const data2 = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
       assert.equal(data2.ux.focusVisibleRules, 0);
       assert.equal(data2.ux.focusOutlineSuppress, 1);
+
+      // 「跳过」业务文案 / 脚本注释 / 普通跳过按钮不是 skip link，不得误报
+      await writeFile(join(dir, 'index.html'), '<html><body><button>跳过</button><p>重复则跳过</p><script>console.log("跳过自动清理")</script></body></html>');
+      await writeFile(join(dir, 'a.css'), '.btn:focus-visible{outline:2px solid #000}');
+      const res3 = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res3.status, 0);
+      const data3 = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data3.ux.skipLink, false);
     });
   });
 

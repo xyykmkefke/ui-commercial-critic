@@ -314,8 +314,8 @@ function scanUxSignals(cssTexts, texts) {
     safeAreaInsets: countCss(/env\(\s*safe-area-inset/gi),
     // WCAG 4.1.3 / N01：状态播报区域（aria-live / role=status|alert）
     ariaLiveRegions: countCode(/aria-live\s*=|role\s*=\s*["'](?:status|alert)["']/gi),
-    // WCAG 2.4.1：跳过导航 / 直接到主内容
-    skipLink: /href\s*=\s*["']#(?:main|content|grid|list|app|root)["']|skip[\s-]?link|跳到?主要内容|跳至正文|跳过/i.test(code),
+    // WCAG 2.4.1：跳过导航 / 直接到主内容（只认 skip-link 语义，不把「跳过」业务文案/注释当信号）
+    skipLink: /href\s*=\s*["']#(?:main|content|grid|list|app|root)["']|skip[\s-]?link|skip\s+to\s+(?:main|content)|跳到主(?:要)?内容|跳至正文|跳到[^\s<]{0,8}列表|前往主(?:要)?内容|跳过导航/i.test(code),
     // N05/N03：破坏性操作的确认或撤销线索（弱证据，仅作信号）
     confirmUndoHints: countCode(/\bconfirm\s*\(|beforeunload|\bundo\b|撤销/g),
   };
