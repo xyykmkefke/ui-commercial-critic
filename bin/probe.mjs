@@ -1100,6 +1100,67 @@ function detectDataState() {
 }
 
 /* ------------------------------------------------------------------ */
+/* v5.0 交互体验采集（移动端输入字号 / 状态播报 / skip link / 输入属性）    */
+/* ------------------------------------------------------------------ */
+
+function collectUxAudit() {
+  function pathOf(el) {
+    let seg = el.tagName ? el.tagName.toLowerCase() : '?';
+    if (el.id) seg += '#' + el.id;
+    else if (typeof el.className === 'string' && el.className.trim()) seg += '.' + el.className.trim().split(/\s+/)[0];
+    return seg;
+  }
+  const visible = (el) => {
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+
+  // 1) 移动端输入控件字号 <16px → iOS Safari 聚焦时自动放大页面（Apple HIG / web.dev）
+  const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea')).filter(visible);
+  const smallFont = [];
+  for (const el of fields) {
+    const fs = parseFloat(getComputedStyle(el).fontSize) || 0;
+    if (fs > 0 && fs < 16) smallFont.push({ selector: pathOf(el), fontSize: +fs.toFixed(2), type: (el.getAttribute('type') || el.tagName).toLowerCase() });
+  }
+
+  // 2) 状态播报区域（WCAG 4.1.3 / N01）
+  const ariaLiveCount = document.querySelectorAll('[aria-live], [role="status"], [role="alert"]').length;
+
+  // 3) 跳过导航（WCAG 2.4.1）
+  let skipLink = false;
+  const focusables = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(visible);
+  const first = focusables[0];
+  if (first) {
+    const txt = (first.textContent || '').trim().slice(0, 40);
+    const aria = first.getAttribute('aria-label') || '';
+    const href = first.getAttribute('href') || '';
+    if (/skip|跳过|跳到|跳至|前往正文|主要内容/i.test(`${txt} ${aria} ${href}`) || /^#(main|content|grid|list|app)$/i.test(href)) skipLink = true;
+  }
+  if (!skipLink) {
+    skipLink = Array.from(document.querySelectorAll('a[href^="#"]')).some((a) => /skip|跳过|跳到|跳至|前往正文|主要内容/i.test(`${(a.textContent || '').trim()} ${a.getAttribute('aria-label') || ''}`));
+  }
+
+  // 4) 输入属性覆盖（WCAG 1.3.5 / 移动键盘优化）
+  const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"])')).filter(visible);
+  const withInputmode = inputs.filter((el) => el.hasAttribute('inputmode')).length;
+  const withAutocomplete = inputs.filter((el) => el.hasAttribute('autocomplete')).length;
+
+  return {
+    inputCount: fields.length,
+    inputFontSmallCount: smallFont.length,
+    inputFontSmallSamples: smallFont.slice(0, 12),
+    ariaLiveCount,
+    skipLink,
+    inputTotal: inputs.length,
+    inputsWithInputmode: withInputmode,
+    inputsWithAutocomplete: withAutocomplete,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* 内存压测：超长文本 / 无图降级 / 空状态（不改源码，测完还原）            */
 /* ------------------------------------------------------------------ */
 
@@ -1552,7 +1613,7 @@ async function main() {
         }
 
         // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
-        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null;
+        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null, uxAudit = null;
         if (vp.key === '02-mobile-390') {
           const som = await page.evaluate(buildSoM);
           await page.screenshot({ path: join(outDir, '02b-mobile-som.png') });
@@ -1567,6 +1628,7 @@ async function main() {
           ergonomics = await page.evaluate(collectOpticalAndErgonomics);
           storageKeys = await page.evaluate(collectStorageKeys);
           dataState = await page.evaluate(detectDataState);
+          uxAudit = await page.evaluate(collectUxAudit);
           // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
           try {
             crawl = await exploreStates(page, { outDir, target, maxClicks: 6 });
@@ -1580,7 +1642,7 @@ async function main() {
             await page.waitForTimeout(300);
           } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit };
 
         // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
@@ -1599,6 +1661,21 @@ async function main() {
           await page.screenshot({ path: join(outDir, '05-stress-zoom150.png'), fullPage: false });
           shots.push('05-stress-zoom150.png');
           await page.evaluate(() => { const s = document.getElementById('__ui_zoom'); if (s) s.remove(); });
+          await page.waitForTimeout(150);
+
+          // 4a-2. WCAG 1.4.12 文本间距弹性：注入行高/字距/词距/段距下限后是否溢出
+          await page.evaluate(() => {
+            const s = document.createElement('style'); s.id = '__ui_textspacing';
+            s.textContent = '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }';
+            document.head.appendChild(s);
+          });
+          await page.waitForTimeout(300);
+          const textSpacing = await page.evaluate(() => ({
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          await page.evaluate(() => { const s = document.getElementById('__ui_textspacing'); if (s) s.remove(); });
           await page.waitForTimeout(150);
 
           // 4b. 超长文本 + 失效图片 + 克隆至 2000 条，测 TBT/CLS
@@ -1624,6 +1701,7 @@ async function main() {
           await page.evaluate(restoreEmptyStress);
           perViewport[vp.label].stress = {
             zoom150,
+            textSpacing,
             overflow: { ...overflow, tbtDeltaMs: Math.max(0, tbtAfter.tbt - tbtBefore.tbt), tbtMs: tbtAfter.tbt, clsAfter: tbtAfter.cls },
             empty,
           };
@@ -1691,6 +1769,7 @@ async function main() {
     ergonomics: primary.ergonomics || null,
     storageKeys: primary.storageKeys || null,
     dataState: primary.dataState || null,
+    uxAudit: primary.uxAudit || null,
     crawl: primary.crawl || null,
     offline: offline || null,
     gateMetrics,
@@ -1828,6 +1907,9 @@ function buildVerdicts(primary, offline) {
   if (er.readingOrderViolations > 0) v.push({ level: 'P1', code: 'H06', issue: `${er.readingOrderViolations} 处 Tab 顺序与视觉顺序撕裂` });
   const st = primary.stress || {};
   if (st.zoom150 && st.zoom150.overflow) v.push({ level: 'P1', code: 'A09', issue: '150% 字体放大后出现横向溢出（未用 rem 弹性）' });
+  // v5.0：交互体验与移动端（I01–I08）
+  if (primary.uxAudit && primary.uxAudit.inputFontSmallCount > 0) v.push({ level: 'P1', code: 'I02', issue: `${primary.uxAudit.inputFontSmallCount} 个移动端输入控件字号 <16px（iOS 聚焦会自动放大页面）` });
+  if (st.textSpacing && st.textSpacing.overflow) v.push({ level: 'P1', code: 'I07', issue: 'WCAG 1.4.12 文本间距放宽后出现横向溢出' });
   if (st.overflow && typeof st.overflow.tbtDeltaMs === 'number' && st.overflow.tbtDeltaMs > 200) v.push({ level: 'P1', code: 'A01/A07', issue: `2000 条克隆压测新增 TBT ${st.overflow.tbtDeltaMs}ms（分批渲染缺失）` });
   if (offline && offline.offlineResilient === false) v.push({ level: 'P1', code: 'A09', issue: `离线断网重载失败: ${offline.detail || ''}` });
   return v;
@@ -1871,6 +1953,10 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 ── v4.0 光学 / 人机 / 韧性 ────────────────────────────────
 图标错位    : ${t.ergonomics ? t.ergonomics.iconTextMisalignCount + ' 处' : 'N/A'}  行宽超标: ${t.ergonomics ? t.ergonomics.excessiveLineMeasureCount + ' 处' : 'N/A'}  字号梯度: ${t.ergonomics ? t.ergonomics.distinctFontSizes : 'N/A'}
 热区拥挤    : ${t.ergonomics ? t.ergonomics.crowdedTouchTargetCount + ' 对' : 'N/A'}  阅读顺序撕裂: ${t.ergonomics ? t.ergonomics.readingOrderViolations + ' 处' : 'N/A'}
+── v5.0 交互体验（I01–I08）────────────────────────────────
+输入字号<16 : ${t.uxAudit ? t.uxAudit.inputFontSmallCount + '/' + t.uxAudit.inputCount + ' 个输入控件' : 'N/A'}   aria-live: ${t.uxAudit ? t.uxAudit.ariaLiveCount : 'N/A'}   skipLink: ${t.uxAudit ? (t.uxAudit.skipLink ? '✓ 有' : '— 无') : 'N/A'}
+输入属性    : ${t.uxAudit ? 'inputmode=' + t.uxAudit.inputsWithInputmode + ' autocomplete=' + t.uxAudit.inputsWithAutocomplete + ' / ' + t.uxAudit.inputTotal + ' 输入框' : 'N/A'}
+文本间距    : ${s.textSpacing ? (s.textSpacing.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 2000条克隆  : ${s.overflow && typeof s.overflow.tbtDeltaMs === 'number' ? '新增 TBT ' + s.overflow.tbtDeltaMs + 'ms' : 'N/A'}
 离线韧性    : ${t.offline ? (t.offline.offlineResilient ? '✓ 离线可渲染' : '⚠ 离线失败: ' + t.offline.detail) : 'N/A'}

@@ -82,6 +82,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
     <article class="card"><p class="oklch-text">这是一段使用 oklch() 颜色的可见正文。</p></article>
     <article class="card"><p class="oklch-text">第二张卡片内容。</p></article>
     <article class="card"><p class="oklch-text">没有辣妹会对阿宅温柔!? 暂无</p></article>
+    <input type="text" aria-label="搜索" style="min-height:44px;width:200px;font-size:14px">
     <button type="button">查看</button>
   </main>
 </body>
@@ -105,6 +106,10 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
       assert.equal(telemetry.gateMetrics.hasHorizontalOverflow, false);
       assert.equal(telemetry.gateMetrics.occludedTargets, 0);
       assert.ok(telemetry.geometry.topControlArea.percent < 40, 'full-height fixed side nav must not be counted as top control chrome');
+      // v5.0 交互体验：14px 输入框必须被标为 I02（iOS 聚焦会放大页面）；文本间距压测字段必须存在
+      assert.equal(telemetry.uxAudit.inputFontSmallCount, 1);
+      assert.ok(telemetry.verdicts.some((v) => v.code === 'I02'), 'input font-size < 16px should produce an I02 verdict');
+      assert.ok(telemetry.stress && telemetry.stress.textSpacing && typeof telemetry.stress.textSpacing.overflow === 'boolean');
     });
   });
 

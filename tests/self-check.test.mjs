@@ -234,6 +234,32 @@ describe('static-audit.mjs accuracy & fail-closed checks', () => {
     });
   });
 
+  it('reports v5.0 interaction UX signals (focus-visible, reduced-motion, skip link, zoom, aria-live)', async () => {
+    await withTempDir(async (dir) => {
+      await writeFile(join(dir, 'index.html'), `<!doctype html><html><head><meta name="viewport" content="width=device-width, user-scalable=no"></head>
+<body><a href="#main" class="skip-link">跳到主要内容</a><main id="main"><div aria-live="polite"></div></main></body></html>`);
+      await writeFile(join(dir, 'a.css'), '.btn{transition:opacity 200ms} .btn:focus-visible{outline:2px solid #000} input{font-size:14px}');
+      const res = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res.status, 0);
+      const data = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data.ux.hasAnimation, true);
+      assert.equal(data.ux.prefersReducedMotion, false);
+      assert.equal(data.ux.focusVisibleRules, 1);
+      assert.equal(data.ux.zoomDisabled, true);
+      assert.equal(data.ux.skipLink, true);
+      assert.equal(data.ux.ariaLiveRegions, 1);
+      assert.equal(data.ux.safeAreaInsets, 0);
+      assert.equal(data.ux.focusOutlineSuppress, 0);
+
+      await writeFile(join(dir, 'a.css'), '.btn{transition:opacity 200ms} .btn:focus{outline:none}');
+      const res2 = runNode(STATIC, [dir, '--out', dir]);
+      assert.equal(res2.status, 0);
+      const data2 = JSON.parse(await readFile(join(dir, 'static-audit.json'), 'utf8'));
+      assert.equal(data2.ux.focusVisibleRules, 0);
+      assert.equal(data2.ux.focusOutlineSuppress, 1);
+    });
+  });
+
   it('ignores transition: all 0s in nonCompositedTransitions and detects lost shortcuts in --verify', async () => {
     await withTempDir(async (dir) => {
       await writeFile(join(dir, 't.css'), '.x { transition: all 0s ease; } .y { transition: width 200ms; }');

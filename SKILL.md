@@ -166,6 +166,22 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
 | `[N03-State]` | 状态空间可逆性（Escape 关闭浮层、Hash 返回滚动位置恢复） |
 | `[A09]` | 离线断网韧性与 150% 字体弹性缩放（rem）不溢出 |
 
+### v5.0 新增：交互体验与移动端公理（2026-12-21；依据 Nielsen / Shneiderman / WCAG 2.2 / Material Design 3 / Apple HIG）
+
+> 检查范围：文本间距弹性、移动端输入字号、减少动态偏好、焦点可见性、状态播报、跳过导航、安全区、破坏性操作护栏。
+> 说明：`static-audit.json` 的 `ux` 字段与 `telemetry.uxAudit` 提供信号；其中 `I02`（输入字号 <16px）、`I07`（文本间距溢出）已产 P1 自动判定，其余先作为信号供审计引用，不阻断门禁。
+
+| 编号 | 原则 | 对应理论 |
+| --- | --- | --- |
+| `[I01]` | 键盘焦点可见且不被遮挡：存在 `:focus-visible` 规则、不得裸 `outline:none` 且无替代 | WCAG 2.4.7 / 2.4.11 |
+| `[I02]` | 移动端输入体验：输入控件字号 ≥16px（iOS 聚焦不放大）、`inputmode`/`autocomplete`、IME 组词守卫 | Apple HIG / WCAG 1.3.5 / 4.1.3 |
+| `[I03]` | 撤销与破坏性确认：破坏性操作有二次确认 / 撤销窗口 / 可逆路径 | Nielsen N03/N05 · WCAG 3.3.4 |
+| `[I04]` | 状态可见与反馈：加载/骨架/`aria-live`/`aria-busy`/toast 反馈 | Nielsen N01 · WCAG 4.1.3 |
+| `[I05]` | 键盘效率与跳过导航：skip link、快捷键、roving tabindex / 焦点顺序 | WCAG 2.4.1 / 2.4.3 · Shneiderman 7 |
+| `[I06]` | 减少动态偏好：有动画/过渡时提供 `prefers-reduced-motion` 降级 | WCAG 2.3.3 / 2.2.2 |
+| `[I07]` | 文本间距弹性与缩放禁令：WCAG 1.4.12 注入后不溢出、不得 `user-scalable=no` | WCAG 1.4.12 / 1.4.4 |
+| `[I08]` | 安全区与拇指区：`viewport-fit=cover` 时使用 `env(safe-area-inset-*)`，主操作在可达区 | Material 3 / Apple HIG / A04 |
+
 **审计输出要求**：Step 2 中每一条缺陷都必须以 `[级别] [实证确认/推断风险] [公理编号]` 开头，禁止出现无编号的「感觉不好看」式评价。**每条缺陷还必须同时标注 `[SoM #编号]` 与精确选择器**，对照 `02b-mobile-som.png` 做空间推理，严禁盲猜元素位置。最终审计中间报告必须严格符合 `schemas/audit-report.schema.json`（`findings` 每条含 `severity`/`confidence`/`somBadgeId`/`axiomId`/`selector`/`telemetryEvidence`/`rootCause`/`patchPlan`）。
 
 ---

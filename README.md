@@ -114,6 +114,14 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 - **确定性**：`--verify` 时通过时钟暂停 + 动画定格 + HAR 回放消除 VRT 噪音；大幅重构后以并排图 + `delta.json` 为主凭证。
 - **探针反模式**：禁止 0/100/300ms 序列帧抓拍、禁止 `setViewportSize` 模拟 iOS 键盘、禁止静态读 `backgroundColor` 算对比度、禁止单卡片 ≤4 字段硬上限。
 
+### v5.0 交互体验审计（2026-12-21）
+
+在原有视觉/性能检查之外，按 Nielsen、Shneiderman、WCAG 2.2、Material Design 3 / Apple HIG 补充交互体验信号（详见 `SKILL.md` 公理 `[I01]–[I08]`）：
+
+- `probe`：`uxAudit`（移动端输入字号 <16px、aria-live 数、skip link、inputmode/autocomplete 覆盖）、`stress.textSpacing`（WCAG 1.4.12 文本间距注入后溢出）；新增自动判定 `I02`（输入字号 <16px，P1）、`I07`（文本间距溢出，P1）。
+- `static-audit`：`ux` 字段（`prefersReducedMotion`、`focusVisibleRules`、`focusOutlineSuppress`、`zoomDisabled`、`safeAreaInsets`、`ariaLiveRegions`、`skipLink`、`confirmUndoHints`）。
+- 理论检查报告与缺口清单：`../frontend-opt/evidence/ui-critic-theory-audit-20261221.md`（本工作区）。
+
 ### 探针已知口径（五仓试点固化，2026-12-20）
 
 以下判断规则来自 5 个真实仓库的试点，已写入回归测试；遇到相似读数先按本口径判读，再决定是否修目标应用：

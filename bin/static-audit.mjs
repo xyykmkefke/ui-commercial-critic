@@ -292,6 +292,35 @@ function scanAntiCheat(texts, css) {
   };
 }
 
+/* ---------------------------- v5.0 交互体验静态信号 ---------------------------- */
+
+function scanUxSignals(cssTexts, texts) {
+  const css = cssTexts.join('\n');
+  const code = texts.map((t) => t.text || '').join('\n');
+  const countCss = (re) => (css.match(re) || []).length;
+  const countCode = (re) => (code.match(re) || []).length;
+  const hasAnimation = /animation\s*:|@keyframes\b|transition\s*:/.test(css);
+  return {
+    // WCAG 2.3.3 / 2.2.2：有动画/过渡却无减少动态偏好
+    prefersReducedMotion: /prefers-reduced-motion/i.test(css),
+    hasAnimation,
+    // WCAG 2.4.7：焦点可见（:focus-visible 规则数；裸 outline:none 抑制数）
+    focusVisibleRules: countCss(/:focus-visible\b/g),
+    focusStyles: countCss(/:focus(?!-visible|-within)\b/g),
+    focusOutlineSuppress: countCss(/outline\s*:\s*(?:none|0)(?![\w.])/gi),
+    // WCAG 1.4.4：禁止缩放（viewport meta）
+    zoomDisabled: /user-scalable\s*=\s*no|maximum-scale\s*=\s*["']?1(?:\.0)?["']?/i.test(code),
+    // A04：视口声明 viewport-fit=cover 后是否用了 env(safe-area-inset-*)
+    safeAreaInsets: countCss(/env\(\s*safe-area-inset/gi),
+    // WCAG 4.1.3 / N01：状态播报区域（aria-live / role=status|alert）
+    ariaLiveRegions: countCode(/aria-live\s*=|role\s*=\s*["'](?:status|alert)["']/gi),
+    // WCAG 2.4.1：跳过导航 / 直接到主内容
+    skipLink: /href\s*=\s*["']#(?:main|content|grid|list|app|root)["']|skip[\s-]?link|跳到?主要内容|跳至正文|跳过/i.test(code),
+    // N05/N03：破坏性操作的确认或撤销线索（弱证据，仅作信号）
+    confirmUndoHints: countCode(/\bconfirm\s*\(|beforeunload|\bundo\b|撤销/g),
+  };
+}
+
 /* ---------------------------- 契约比对 ---------------------------- */
 
 function diffContract(base, cur) {
@@ -397,6 +426,7 @@ async function main() {
   } catch (_) { /* 无 package.json 时按旧行为 */ }
   const svelteViolations = scanSvelte(texts, svelteMajor);
   const antiCheat = scanAntiCheat(texts, css);
+  const ux = scanUxSignals(cssTexts, texts);
 
   const outDir = resolve(o.out);
   await mkdir(outDir, { recursive: true });
@@ -432,6 +462,7 @@ async function main() {
     missingViewAnchors,
     contractIntact: !baselineMissing && missingHooks.length === 0,
     css,
+    ux,
     svelte: { violations: svelteViolations },
     antiCheat: {
       ...antiCheat,
@@ -464,6 +495,7 @@ async function main() {
 CSS 架构      : 硬编码色=${c.hardcodedColors.count} 重排过渡=${c.nonCompositedTransitions.count} 不安全hover=${c.unsafeHoverRules.count} z战争=${c.zIndexWars.count} !important=${c.importantCount}
 Svelte 违规   : ${svelteViolations.length} 处
 IME 防护      : ${antiCheat.ime.risky ? '⚠ 有 input 监听但缺 isComposing 防护' : '✓ 无风险'}
+交互体验信号  : focus-visible=${ux.focusVisibleRules} outline抑制=${ux.focusOutlineSuppress} reduced-motion=${ux.hasAnimation && !ux.prefersReducedMotion ? '⚠ 缺' : (ux.prefersReducedMotion ? '有' : '—')} 缩放受限=${ux.zoomDisabled ? '⚠' : '否'} aria-live=${ux.ariaLiveRegions} skipLink=${ux.skipLink ? '有' : '无'} safe-area=${ux.safeAreaInsets}
 ${o.verify ? `硬契约丢失    : ${baselineMissing ? '⚠ 缺少 baseline/static-audit.json（未完成契约比对）' : `${missingHooks.length} 项 ${missingHooks.length ? '⚠ ' + JSON.stringify(missingHooks.slice(0, 6)) : '✓'}`}\n视图锚点变化  : ${missingViewAnchors.length} 项（非阻断）` : ''}
 反作弊        : ${antiCheat.importantIncreased || antiCheat.hiddenInteractiveIncreased ? '⚠ 检测到 !important / display:none 异常增长' : '✓ 正常'}
 [ui-static] 结果: ${staticPath}
