@@ -133,6 +133,22 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 
 **APCA 验收口径**：写「WCAG AA 0 + axe 0 保底；标准 APCA 分级（正文 ≥75 / 12px ≥50）；探针侧 residual 逐条列出」，不要承诺探针归零——12px 徽章/计数的 Lc 天然低于正文阈值，属设计取舍而非缺陷。
 
+### 已知盲区（软指标专项定位，待修；当前按 waiver 登记，勿误判为应用缺陷）
+
+来自五仓试点后的独立分析（`frontend-opt/evidence/soft-metrics-20261221.md` §5）。这些是探针用单一启发式代换真实语义造成的假阳性，**应用侧无需改**：
+
+| 盲区 | 误判来源 | 真实语义 / 修法方向 |
+|---|---|---|
+| 二段确认的 Esc | `crawler.mjs:174-178` 只按一次 Esc | 首次 Esc 弹确认条、二次才取消；应识别确认态再判定（加 `confirmPending` 字段） |
+| roving tabindex 的阅读顺序 | `probe.mjs:834-844` 按 DOM 序 | DOM 序 ≠ Tab 序；应采样真实连续 Tab 焦点坐标，或跳过 `tabindex=-1` |
+| fixed/sticky 热区拥挤 | `probe.mjs:795-831` 不排除 fixed、不模拟滚动 | 固定底栏相邻标签 gap 0、底栏∩未滚卡属平台惯例且可逆；应单列 `chromeOverlap` |
+| 零过渡（`noTransitionCount`） | `probe.mjs:243-256` 把 `0s` 当缺陷 | 部分仓的 verify 宪章要求全站无 transition；应由 `motionPolicy: hard-cut` 声明跳过 A05 |
+| 渐变背景文本 | `probe.mjs:663-703` 遇 `backgroundImage` 直接跳过 | 应按最坏相位 alpha 合成后判定，或支持 `data-apca-reviewed` 引入人工结论 |
+| 长任务单次 50ms 阈值 | `probe.mjs:1794` 单样本硬阈值 | 冷启动噪声区间 51–94ms；应 3 次取 `p50(max)` 且 `tbt>50` 才报 A01 |
+| APCA 样本截断 12 条 | `probe.mjs:706` `samples.slice(0,12)` | 残余 17 条只留 12，报告分解不自洽；应提到 50 并加 `belowThresholdBySelector` 直方图 |
+
+> 本轮未改探针核心逻辑：改这些会改变五仓已通过的验收基线口径，需连同证据重跑。上述条目是**解读读数时的已知限制**，不是待办 bug。
+
 ## 作为 Agent Skill 接入主流 AI IDE
 
 ### Claude Code
