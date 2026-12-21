@@ -150,6 +150,7 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | roving tabindex / 网格阅读顺序 | 按 DOM 序比坐标，160/234 处撕裂 | `sampleKeyboardTabOrder()` 用真实连续 Tab 焦点采样；DOM 序结果保留在 `domOrderReadingOrderViolations` 供对照 |
 | 长任务单次 50ms 阈值 | 冷启动 51–94ms 噪声误报 A01 | 3 次冷启动取 `p50(max)`，写入 `runtime.longTasks.coldStartSamples` / `p50Max` |
 | 非文本对比度 1.4.11 | 无信号 | `nonTextContrast` 采样控件边框 / 内联图标 stroke/fill 对有效背景的 WCAG 对比度（<3:1），仅作信号不阻断 |
+| 对齐轴统计 | 横向滚动容器里滚出视口的项也计入左边缘轴 | 5.1.1：`collectAesthetics()` 按祖先滚动/裁剪容器 + 视口裁剪后再统计轴 |
 
 > 4 条回归测试见 `tests/probe-v51.test.mjs`，二段确认测试见 `tests/crawler-escape.test.mjs`。改口径会改变五仓基线，重跑证据见 `frontend-opt/evidence/takeover-20261221/final-*/`。
 

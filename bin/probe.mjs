@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import process from 'node:process';
 import { exploreStates } from './crawler.mjs';
 
-const VERSION = '5.1.0';
+const VERSION = '5.1.1';
 const DEFAULT_OUT = './.ui-audit';
 const NAV_TIMEOUT = 30_000;
 const FIXED_TIME = new Date('2026-06-15T12:00:00.000Z');
@@ -1101,11 +1101,28 @@ function collectAesthetics() {
   }
 
   // ---- 2) 垂直对齐轴熵值 ----
+  // 只统计视口内、且落在祖先滚动/裁剪容器可见区的元素：
+  // 横向滚动导航里已滚出视口的项不应制造假对齐轴。
+  const axisVisibleRect = (el) => {
+    const r = el.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    let cur = el.parentElement;
+    while (cur && cur !== document.documentElement) {
+      const cs = getComputedStyle(cur);
+      if (/(hidden|auto|scroll|clip)/.test(cs.overflowX + ' ' + cs.overflowY)) {
+        const cr = cur.getBoundingClientRect();
+        left = Math.max(left, cr.left); right = Math.min(right, cr.right);
+        top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom);
+      }
+      cur = cur.parentElement;
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
   const lefts = [];
   for (const el of document.querySelectorAll('body *')) {
-    const r = el.getBoundingClientRect();
+    const r = axisVisibleRect(el);
     if (r.width <= 16 || r.height <= 16) continue;
-    if (r.top > vh || r.bottom < 0) continue;
+    if (r.top > vh || r.bottom < 0 || r.left > vw || r.right < 0) continue;
     if (!visible(el)) continue;
     lefts.push(r.left);
   }
