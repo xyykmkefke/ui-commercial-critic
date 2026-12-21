@@ -62,6 +62,42 @@ describe('gatekeeper.mjs fail-closed & waiver security', () => {
     });
   });
 
+  it('accepts waiver on P1 long-task code A01 but rejects composite A01/A05 (A05 hard blocker token)', async () => {
+    // 回归：d5ae195 —— probe 曾把冷启动长任务判为 A01/A05，gatekeeper 的
+    // 不可豁免 token 集合含 A05，导致环境波动型长任务永远无法豁免、P1 残留恒为 1。
+    const cleanTelemetry = (code) => ({
+      gateMetrics: { hasHorizontalOverflow: false, smallTouchTargets: 0, occludedTargets: 0, consoleErrors: 0 },
+      verdicts: [{ level: 'P1', code, issue: '最长任务 53ms (>50ms)' }],
+    });
+    const finding = (code) => ({
+      severity: 'P1', confidence: '实证确认', somBadgeId: 0, axiomId: code,
+      selector: 'body', telemetryEvidence: 'longTasks.max=53ms, tbt=1ms',
+      rootCause: '无头容器冷启动单次长任务', patchPlan: '登记豁免并复测基线',
+    });
+    await withTempDir(async (dir) => {
+      await writeFile(join(dir, 'telemetry.json'), JSON.stringify(cleanTelemetry('A01')));
+      await writeFile(join(dir, 'static-audit.json'), JSON.stringify({ missingHooks: [] }));
+      await writeFile(join(dir, 'audit-report.json'), JSON.stringify(baseReport(
+        [finding('A01')],
+        [{ axiomId: 'A01', reason: '同探针复测未改动基线亦为 56ms，属环境噪声', evidence: 'baseline 7112183 longTasks.max=56ms' }],
+      )));
+      const ok = runNode(GATE, ['--dir', dir]);
+      assert.equal(ok.status, 0, ok.stdout);
+      assert.match(ok.stdout, /GATEKEEPER: PASSED/);
+
+      // 复合码 A01/A05 一旦出现必须仍被拒（A05 是不可豁免硬阻断 token），
+      // 防止有人为绕门禁把长任务重新写成含 A05 的复合码。
+      await writeFile(join(dir, 'telemetry.json'), JSON.stringify(cleanTelemetry('A01/A05')));
+      await writeFile(join(dir, 'audit-report.json'), JSON.stringify(baseReport(
+        [finding('A01/A05')],
+        [{ axiomId: 'A01/A05', reason: '试图借 A01 豁免 A05' }],
+      )));
+      const bad = runNode(GATE, ['--dir', dir]);
+      assert.equal(bad.status, 1);
+      assert.match(bad.stdout, /非法硬阻断豁免=A01\/A05/);
+    });
+  });
+
   it('rejects whitespace-only waiver reason at schema validation layer', async () => {
     await withTempDir(async (dir) => {
       await writeFile(join(dir, 'telemetry.json'), JSON.stringify({

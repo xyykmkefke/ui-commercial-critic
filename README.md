@@ -114,6 +114,25 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 - **确定性**：`--verify` 时通过时钟暂停 + 动画定格 + HAR 回放消除 VRT 噪音；大幅重构后以并排图 + `delta.json` 为主凭证。
 - **探针反模式**：禁止 0/100/300ms 序列帧抓拍、禁止 `setViewportSize` 模拟 iOS 键盘、禁止静态读 `backgroundColor` 算对比度、禁止单卡片 ≤4 字段硬上限。
 
+### 探针已知口径（五仓试点固化，2026-12-20）
+
+以下判断规则来自 5 个真实仓库的试点，已写入回归测试；遇到相似读数先按本口径判读，再决定是否修目标应用：
+
+| 现象 | 正确判读 | 已固化于 |
+|---|---|---|
+| `topControlArea` 异常高（如桌面 100%） | 探针只统计**横向顶部 chrome**；`height>50vh` 或 `width≤96px` 的竖条（fixed 侧栏/书脊导航）不计入 | `d049e1f` |
+| `dataState.emptyHint=true` 但页面有内容 | 只匹配空状态短语；正文里的「暂无/没有/还没有辣妹…」不算空态 | `e92e05b` + 测试 |
+| 日期敏感页面落到空态 | `telemetry.meta.fixedTime` 记录固定时钟，据此解释（如赛程默认范围） | `e92e05b` + 测试 |
+| 交互计时点击首个按钮后页面状态被污染 | 主视口点击后重载回初始基态再采集 SoM/APCA/人机工学/数据态 | `e92e05b` + 测试 |
+| `hiddenInteractiveRules` 报警 | 只看最右侧目标复合选择器（`button/a/[role]/.btn/.pill/.chip`），`.meta/.filter-toggle/.site-header` 不算 | `e92e05b` + 测试 |
+| Svelte 5 项目的 `$:` / `export let` | 纯 legacy 组件合法；仅同一组件混用 runes + legacy 才违规 | `e92e05b` + 测试 |
+| `P1 A01` 长任务 | 无头冷启动单次长任务可豁免；code 必须是 **`A01`** 而非 `A01/A05`（A05 是不可豁免 CLS 硬阻断，复合码会永远卡门禁） | `d5ae195` + 测试 |
+| `replaceState` 后「滚动未恢复」 | `history.replaceState` 不产生历史条目，不做 `goBack` 滚动恢复测试（`scrollRestored=null`） | `d5ae195` + 测试 |
+| `apca.belowThreshold` 与标准表差 11–34% | 探针已按 APCA 0.98G-4g 修正（soft clamp 符号、offset 0.027、纯 2.4 幂律）；`#888 on #fff ≈ Lc 63.1` 为回归锚点 | `fbcdc48` + 测试 |
+| `--verify` delta 恒为 0 | 固定端口下 HAR 按同 URL 回放基线 `index.html`/CSS/JS 会覆盖重构后的页面；文档/样式/脚本按 `resourceType` 强制走真实网络（含根路径 `/`），仅数据/字体/图片回放 | `752e1c4` / `a70b852` + 测试 |
+
+**APCA 验收口径**：写「WCAG AA 0 + axe 0 保底；标准 APCA 分级（正文 ≥75 / 12px ≥50）；探针侧 residual 逐条列出」，不要承诺探针归零——12px 徽章/计数的 Lc 天然低于正文阈值，属设计取舍而非缺陷。
+
 ## 作为 Agent Skill 接入主流 AI IDE
 
 ### Claude Code

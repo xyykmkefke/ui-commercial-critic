@@ -96,6 +96,7 @@ describe('Playwright integration: probe.mjs & crawler.mjs', { skip: !EXECUTABLE 
 
       const telemetry = JSON.parse(await readFile(join(outDir, 'telemetry.json'), 'utf8'));
       assert.match(telemetry.meta.target, /^http:\/\/127\.0\.0\.1:\d+\//);
+      assert.ok(telemetry.meta.fixedTime, 'telemetry.meta must record the fixed clock so date-sensitive dataState is explainable');
       assert.equal(telemetry.dataState.state, 'content');
       assert.ok(telemetry.dataState.itemCount >= 2);
       assert.equal(telemetry.dataState.emptyHint, false, 'content text containing 暂无/没有 must not count as an empty hint');
