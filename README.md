@@ -11,7 +11,7 @@
 | 模块 | 能力 |
 | --- | --- |
 | `bin/probe.mjs` | 确定性仿真（时钟暂停/动画定格/HAR）、多视口 + 冷启动抓拍、SoM 数字角标、Axe WCAG 2.2 AA + APCA $L^c$、遮挡/截断/热区拥挤/阅读顺序/光学对齐、计算美学、渲染管线审计、150% 缩放/2000 条克隆/离线韧性压测、`--verify` 像素差分 |
-| `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长） |
+| `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长）、**安全（`innerHTML` 未转义插值）** |
 | `bin/crawler.mjs` | 无损状态空间漫游：过滤破坏性控件、DOM 骨架指纹去重、逐状态截图、Escape 可逆性、Hash 返回滚动恢复 |
 | `bin/gatekeeper.mjs` | 确定性放行裁判：Schema 校验 + 6 项硬阻断 + 4 项软警告，`exit 0/1` |
 | `SKILL.md` + `references/` | 渐进式评审引擎：4 条红线、功能契约锁、公理库、有界自我修正闭环（最多 3 轮） |
@@ -65,7 +65,7 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | `07-stress-empty.png` | 空状态压测 |
 | `state-{n}.png` | 状态空间漫游中每个新 UI 状态 |
 | `telemetry.json` | 结构化指标（含 `gateMetrics` / `somMap` / `axe` / `apca` / `aesthetics` / `pipeline` / `ergonomics` / `crawl` / `offline`） |
-| `static-audit.json` / `contract.json` | 契约 + CSS 架构 + Svelte5 + 反作弊扫描 |
+| `static-audit.json` / `contract.json` | 契约 + CSS 架构 + Svelte5 + 反作弊 + 安全（`security.innerHTMLInterpolation`）扫描 |
 | `baseline/`、`after/` | `--save-baseline` 与 `--verify` 的快照（含 `network.har`） |
 | `delta.json` | 指标前后对比 + `pixelDiffPercent` + `storageKeysIntact` |
 | `verify-side-by-side.png` / `verify-diff.png` | 前后并排图 / 像素差异高亮图 |
@@ -92,7 +92,7 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | 3 | 内联文本链接尺寸 | `gateMetrics.inlineLinkSmall` |
 | 4 | 实验室 TBT ≤ 150ms | `gateMetrics.tbtMs` |
 
-参考信息（不阻断）：`offlineResilient`、`gestaltProximityRatio`、`cls`、`cheatRisk`、`imeRisky`、`pixelDiffPercent`、`storageKeysIntact`、`dataState`。
+参考信息（不阻断）：`offlineResilient`、`gestaltProximityRatio`、`cls`、`cheatRisk`、`imeRisky`、`security.innerHTMLInterpolation`、`pixelDiffPercent`、`storageKeysIntact`、`dataState`。
 
 > **Waiver（豁免）**：对有仓库依据的既定取舍（如 AGENTS.md 设计决策、WCAG 已达标但 APCA 更严的提示），在 `audit-report.json` 写 `waivers: [{ axiomId, selector?, reason, evidence }]` 即可放行对应自动判定；横向溢出/遮挡/硬契约/热区/JS 报错等硬阻断不可豁免。
 
@@ -153,6 +153,22 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | 对齐轴统计 | 横向滚动容器里滚出视口的项也计入左边缘轴 | 5.1.1：`collectAesthetics()` 按祖先滚动/裁剪容器 + 视口裁剪后再统计轴 |
 
 > 4 条回归测试见 `tests/probe-v51.test.mjs`，二段确认测试见 `tests/crawler-escape.test.mjs`。改口径会改变五仓基线，重跑证据见 `frontend-opt/evidence/takeover-20261221/final-*/`。
+
+### 安全静态门禁：`innerHTML` 插值转义（v5.1.1）
+
+`static-audit.json` 新增 `security.innerHTMLInterpolation = { count, samples[], baselineCount, increased }`，用于在无 AST、无浏览器的情况下识别「数据进入 HTML 解析路径却未经转义」的写法（XSS 面）。
+
+- **扫描的 sink**：元素 `.innerHTML` / `.outerHTML` 赋值、`insertAdjacentHTML(pos, html)`、`document.write(ln)`、Svelte `{@html expr}`。
+- **判定的动态片段**：模板字符串里的 `${expr}`，以及字符串拼接里的 `+ expr +`（非字面量操作数）。**纯静态 HTML 结构**（无 `${}`、无数据拼接）不产生片段 → 不报。
+- **白名单（视为安全，不报警）**：纯字面量；`escapeHtml(...)` / `esc(...)` / `escapeAttr(...)` / `escapeAttribute(...)` / `escapeHtmlAttr(...)` / `escapeText(...)` / `sanitizeHTML(...)` / `encodeURIComponent(...)` / `encodeURI(...)` 包裹；顶层三元 `cond ? A : B` 且两分支均安全；顶层 `||`/`??` 各分支均安全；变量经「同文件最近一次赋值」一级回溯后仍安全（用于 `var html = '…' + escapeHtml(x) + '…'; el.innerHTML = html`）。
+- **显式不误报**：`.textContent` 赋值、`createElement` + `textContent`、`insertAdjacentText`、`.outerHTML` **读取**（getter）这些非 HTML 解析路径一律不算 sink。
+- **典型语境**：`el.innerHTML = templateHtml;`（变量本身可能是先转义再拼接的片段）、`renderXxx()`（返回已转义 HTML 的片段构造函数）。
+
+**豁免写法（要让插件静态判为安全）**：把数据字段包进 `escapeHtml(data)` / `esc(data)` / `escapeAttr(data)` 后再插值；拼装到属性时对值同样转义；或改用 `textContent` / `createElement` 直接写文本节点。片段构造函数（返回 HTML 字符串的 `renderX()`、`cardHtml()`、`metaFieldHtml()` 等）内部必须对参数转义，并把「该函数已转义」的能力留在源码可读范围内（不要拆成运行时拼接的不可追踪字符串）。
+
+**判读口径（`--verify` 类似 `hardcodedColors` 的 `importantIncreased`）**：`--verify` 模式下与 `baseline/static-audit.json` 的 `security.innerHTMLInterpolation.count` 比较，`count` 高于基线即 `increased:true`（新增即报）。该信号**目前仅作参考信息，不阻断 gatekeeper**（避免误报阻塞既有仓交付）；真风险需人工三分类：真未转义（需修）/ 误报（说明为何安全）/ 无法静态判定（待人工）。
+
+> 五仓回扫实测（2026-12-21，证据见 `frontend-opt/evidence/audit-round3-20261221/r4h/`）：命中项均为「已转义片段的构造函数 / 数值计数器 / 内部常量标签 / 先拼接后 `esc()` 的变量 / 压缩产物」，**真实未转义数据风险 = 0**。规则与 4 条回归测试见 `tests/security-innerhtml.test.mjs`。
 
 ### 剩余已知盲区（未改，按 waiver 登记）
 

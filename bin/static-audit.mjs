@@ -321,6 +321,437 @@ function scanUxSignals(cssTexts, texts) {
   };
 }
 
+/* ---------------------------- 安全：innerHTML 插值转义扫描 ---------------------------- */
+/*
+ * 识别「进入 HTML 解析类 sink 的模板里出现 ${…} / + 变量 +，但该表达式未经转义」的写法。
+ *
+ * sink（把字符串当 HTML 解析）：
+ *   元素 .innerHTML / .outerHTML 赋值、insertAdjacentHTML(pos, html)、document.write(ln)、
+ *   Svelte {@html expr}。
+ * 明确不视为 sink（因此从不误报）：
+ *   .textContent 赋值、createElement/textContent、insertAdjacentText、属性 getter（el.outerHTML 读）。
+ *
+ * 被扫描的「动态片段」只有两类：
+ *   ① 模板字符串里的 ${expr}
+ *   ② 顶层字符串拼接里的 + expr +（非字符串字面量操作数）
+ * 纯静态 HTML 结构（不含 ${}、不含数据拼接）不产生任何片段 → 不报。
+ *
+ * 片段安全判定（白名单）：
+ *   - 纯字面量：'...' / "..." / `无${}` / 数字 / true / false / null / undefined
+ *   - 转义函数包裹：escapeHtml / escapeHTML / esc / escapeAttr / escapeAttribute / escapeHtmlAttr /
+ *     escapeText / sanitizeHTML / encodeURIComponent / encodeURI
+ *   - 顶层三元 cond ? A : B（或 cond ? A）且 A、B 各自安全
+ *   - 顶层 || / ?? 各分支均安全
+ *   - 变量仅在「同文件最近一次赋值」可解析为上述安全表达式时豁免（一级数据流回溯）
+ * 其余动态片段计入风险，reason 标注类型，供人工三分类（真风险 / 误报 / 待人工）。
+ */
+
+const ESCAPE_FN_RE = /^(escapeHtml|escapeHTML|esc|escapeAttr|escapeAttribute|escapeHtmlAttr|escapeText|sanitizeHTML|encodeURIComponent|encodeURI)\s*\(/;
+const MAX_RISK_SAMPLES = 120;
+
+function lineAt(text, idx) {
+  let line = 1;
+  for (let i = 0; i < idx && i < text.length; i++) if (text[i] === '\n') line++;
+  return line;
+}
+
+/**
+ * 从 start（RHS 首字符）读取一个完整表达式，返回 { end, rhs }。
+ * 支持嵌套模板字符串、括号、字符串与注释；在底层代码帧深度 0 遇到终止符停止。
+ * opts.arg = true 表示这是函数实参（遇顶层 ) 或 , 停止）；opts.brace = true 表示 {@html ...}（遇顶层 } 停止）。
+ */
+function readExpression(text, start, opts = {}) {
+  const stack = [{ t: 'code', p: 0, b: 0, k: 0 }];
+  let i = start;
+  while (i < text.length) {
+    const top = stack[stack.length - 1];
+    const ch = text[i], nx = text[i + 1];
+    if (top.t === 'code') {
+      const bottom = stack.length === 1;
+      if (bottom && top.p === 0 && top.b === 0 && top.k === 0) {
+        if (ch === ';') break;
+        if (opts.brace && ch === '}') break;
+        if (opts.arg && (ch === ')' || ch === ',')) break;
+        if (ch === '\n') {
+          // 上一有效字符是运算符/逗号/括号，或下一有效字符是续行运算符（? : . + 等）→ 续行
+          let j = i - 1;
+          while (j >= start && /\s/.test(text[j])) j--;
+          const prev = text[j];
+          let k = i + 1;
+          while (k < text.length && /\s/.test(text[k])) k++;
+          const nextSig = text[k];
+          const prevCont = prev && /[+\-*/?:,&|(=]/.test(prev);
+          const nextCont = nextSig && /[?:.+\-*/%&|<,=(]/.test(nextSig);
+          if (!prevCont && !nextCont) break;
+        }
+      }
+      if (ch === "'") { stack.push({ t: 'str', q: "'" }); i++; continue; }
+      if (ch === '"') { stack.push({ t: 'str', q: '"' }); i++; continue; }
+      if (ch === '`') { stack.push({ t: 'tpl' }); i++; continue; }
+      if (ch === '/' && nx === '/') { stack.push({ t: 'line' }); i += 2; continue; }
+      if (ch === '/' && nx === '*') { stack.push({ t: 'block' }); i += 2; continue; }
+      if (ch === '(') top.p++;
+      else if (ch === ')') { if (top.p === 0 && !top.sub) break; if (top.p > 0) top.p--; }
+      else if (ch === '{') top.b++;
+      else if (ch === '}') {
+        if (top.sub && top.b === 0 && top.p === 0 && top.k === 0) { stack.pop(); i++; continue; }
+        if (top.b === 0 && !top.sub) break;
+        if (top.b > 0) top.b--;
+      }
+      else if (ch === '[') top.k++;
+      else if (ch === ']') top.k--;
+      i++; continue;
+    }
+    if (top.t === 'str') {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === top.q) { stack.pop(); i++; continue; }
+      if (ch === '\n') { stack.pop(); continue; }
+      i++; continue;
+    }
+    if (top.t === 'tpl') {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '`') { stack.pop(); i++; continue; }
+      if (ch === '$' && nx === '{') { stack.push({ t: 'code', p: 0, b: 0, k: 0, sub: true }); i += 2; continue; }
+      i++; continue;
+    }
+    if (top.t === 'line') { if (ch === '\n') stack.pop(); i++; continue; }
+    if (top.t === 'block') { if (ch === '*' && nx === '/') { stack.pop(); i += 2; continue; } i++; continue; }
+  }
+  return { end: i, rhs: text.slice(start, i) };
+}
+
+/** 提取 str 中所有模板字符串 ${...} 的内部表达式（展开嵌套模板）。 */
+function collectInterpolations(str) {
+  const out = [];
+  const stack = [];
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i], nx = str[i + 1];
+    const top = stack[stack.length - 1];
+    if (top && top.t === 'line') { if (ch === '\n') stack.pop(); continue; }
+    if (top && top.t === 'str') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === top.q) stack.pop();
+      continue;
+    }
+    if (top && top.t === 'code') {
+      if (ch === "'") { stack.push({ t: 'str', q: "'" }); continue; }
+      if (ch === '"') { stack.push({ t: 'str', q: '"' }); continue; }
+      if (ch === '`') { stack.push({ t: 'tpl' }); continue; }
+      if (ch === '/' && nx === '/') { stack.push({ t: 'line' }); i++; continue; }
+      if (ch === '(') top.p++;
+      else if (ch === ')') top.p--;
+      else if (ch === '{') top.b++;
+      else if (ch === '}') {
+        if (top.b === 0) {
+          // 关闭 ${ ... }
+          const startBrace = top.start;
+          out.push(str.slice(startBrace, i));
+          stack.pop();
+          continue;
+        }
+        top.b--;
+      }
+      continue;
+    }
+    // tpl mode (top.t === 'tpl' or empty)
+    if (ch === '\\') { i++; continue; }
+    if (ch === '`' && top && top.t === 'tpl') { stack.pop(); continue; }
+    if (ch === '$' && nx === '{') {
+      stack.push({ t: 'code', p: 0, b: 0, k: 0, start: i + 2 });
+      i++;
+      continue;
+    }
+    if (ch === '`' && !top) { stack.push({ t: 'tpl' }); continue; }
+  }
+  return out;
+}
+
+/** 顶层按分隔符切分（忽略字符串/模板/括号内部）。 */
+function splitTopLevel(str, sepChar) {
+  const parts = [];
+  let depth = 0, strMode = null, last = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i], nx = str[i + 1];
+    if (strMode) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === strMode) strMode = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { strMode = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth === 0 && ch === sepChar) { parts.push(str.slice(last, i)); last = i + 1; }
+  }
+  parts.push(str.slice(last));
+  return parts;
+}
+
+function stripOuterParens(s) {
+  let t = s.trim();
+  while (t.startsWith('(') && t.endsWith(')')) {
+    // 确认最外层括号成对覆盖整体
+    let depth = 0, ok = true;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === '(') depth++;
+      else if (c === ')') { depth--; if (depth === 0 && i !== t.length - 1) { ok = false; break; } }
+    }
+    if (!ok) break;
+    t = t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function isStringLiteral(s) {
+  const t = s.trim();
+  if (/^'(?:[^'\\]|\\.)*'$/.test(t)) return true;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
+  return false;
+}
+
+function isLiteral(s) {
+  const t = s.trim();
+  if (!t) return true;
+  if (isStringLiteral(t)) return true;
+  if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(t)) return true;
+  if (/^(true|false|null|undefined)$/.test(t)) return true;
+  if (t.startsWith('`') && t.endsWith('`')) {
+    // 模板字符串：仅当内部无任何 ${} 插值时为纯字面量
+    return collectInterpolations(t).length === 0;
+  }
+  return false;
+}
+
+/**
+ * 判定单个表达式片段是否安全。返回 { safe, reason, riskyParts? }
+ * ctx = { resolve(id) -> string|null }  一级变量回溯（解析同文件最近一次赋值 RHS）
+ */
+function classifyFragment(expr, ctx) {
+  let e = stripOuterParens(expr);
+  if (!e) return { safe: true };
+  if (isLiteral(e)) return { safe: true };
+
+  // 转义函数包裹
+  if (ESCAPE_FN_RE.test(e)) return { safe: true };
+
+  // 模板字符串：含 ${} 则逐个判定
+  if (e.startsWith('`') && e.endsWith('`')) {
+    const frags = collectInterpolations(e);
+    if (frags.length === 0) return { safe: true };
+    return classifyMany(frags, ctx, 'interpolation-not-escaped');
+  }
+
+  // 顶层字符串拼接：各操作数（除字面量）都安全才安全
+  const concatParts = splitTopLevel(e, '+');
+  if (concatParts.length > 1) {
+    const bad = [];
+    for (const op of concatParts) {
+      if (isStringLiteral(op)) continue;
+      const r = classifyFragment(op, ctx);
+      if (!r.safe) bad.push({ expr: op.trim().slice(0, 80), reason: r.reason });
+    }
+    return bad.length ? { safe: false, reason: bad[0].reason, bad } : { safe: true };
+  }
+
+  // 顶层三元 cond ? A : B
+  const q = splitTernary(e);
+  if (q) {
+    const a = classifyFragment(q.then, ctx);
+    const b = q.else ? classifyFragment(q.else, ctx) : { safe: true };
+    if (a.safe && b.safe) return { safe: true };
+    return { safe: false, reason: (a.safe ? b : a).reason };
+  }
+
+  // 顶层 || / ??：各分支都安全才安全
+  for (const op of ['??', '||']) {
+    const seg = splitTopLevelByOp(e, op);
+    if (seg.length > 1) {
+      const all = seg.map((s) => classifyFragment(s, ctx));
+      if (all.every((x) => x.safe)) return { safe: true };
+      return { safe: false, reason: all.find((x) => !x.safe).reason };
+    }
+  }
+
+  // 单个标识符：尝试一级回溯
+  if (/^[A-Za-z_$][\w$]*$/.test(e)) {
+    const resolved = ctx.resolve ? ctx.resolve(e) : null;
+    if (resolved != null) {
+      const inner = classifyFragment(resolved, { ...ctx, resolve: ctx.resolveDeep });
+      if (inner.safe) return { safe: true };
+    }
+    return { safe: false, reason: 'identifier-not-escaped' };
+  }
+
+  // 函数调用 / 成员访问 / 其它动态表达式
+  return { safe: false, reason: 'dynamic-html-source' };
+}
+
+function classifyMany(fragExprs, ctx, reason) {
+  const bad = [];
+  for (const f of fragExprs) {
+    const r = classifyFragment(f, ctx);
+    if (!r.safe) bad.push({ expr: f.trim(), reason: r.reason || reason });
+  }
+  return bad.length ? { safe: false, reason: bad[0].reason, bad } : { safe: true };
+}
+
+/** 拆分顶层三元 a ? b : c，返回 { cond, then, else } 或 null。 */
+function splitTernary(s) {
+  const t = s;
+  let depth = 0, qIdx = -1, colonIdx = -1, stackTpl = 0, str = null;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (str) { if (ch === '\\') { i++; continue; } if (ch === str) str = null; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { str = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth === 0 && ch === '?' && t[i + 1] !== '.' && t[i + 1] !== '?') { if (qIdx === -1) qIdx = i; }
+    else if (depth === 0 && ch === ':' && qIdx !== -1 && colonIdx === -1) colonIdx = i;
+  }
+  if (qIdx === -1) return null;
+  const cond = t.slice(0, qIdx).trim();
+  if (colonIdx === -1) return { cond, then: t.slice(qIdx + 1).trim(), else: null };
+  return {
+    cond,
+    then: t.slice(qIdx + 1, colonIdx).trim(),
+    else: t.slice(colonIdx + 1).trim(),
+  };
+}
+
+function splitTopLevelByOp(s, op) {
+  const parts = [];
+  let depth = 0, str = null, last = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (str) { if (ch === '\\') { i++; continue; } if (ch === str) str = null; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { str = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth === 0 && s.startsWith(op, i)) { parts.push(s.slice(last, i)); last = i + op.length; i += op.length - 1; }
+  }
+  parts.push(s.slice(last));
+  return parts;
+}
+
+/** 从 RHS 表达式体中分析风险片段，返回 [{ exprSnippet, reason }]。 */
+function analyzeRhs(rhs, ctx) {
+  const risky = [];
+  const trimmed = rhs.trim();
+  if (!trimmed) return risky;
+
+  // 含模板字符串：抽取所有 ${...}
+  if (trimmed.includes('`')) {
+    const frags = collectInterpolations(trimmed);
+    for (const f of frags) {
+      const r = classifyFragment(f, ctx);
+      if (r.safe) continue;
+      if (r.bad) { for (const b of r.bad) risky.push({ exprSnippet: b.expr, reason: b.reason }); }
+      else risky.push({ exprSnippet: f.trim(), reason: r.reason || 'interpolation-not-escaped' });
+    }
+    return risky;
+  }
+
+  // 无模板：若是拼接，逐操作数判定
+  const operands = splitTopLevel(trimmed, '+');
+  if (operands.length > 1) {
+    for (const op of operands) {
+      if (isStringLiteral(op)) continue;
+      const r = classifyFragment(op, ctx);
+      if (r.safe) continue;
+      if (r.bad) { for (const b of r.bad) risky.push({ exprSnippet: b.expr, reason: b.reason }); }
+      else risky.push({ exprSnippet: op.trim().slice(0, 80), reason: r.reason || 'concat-not-escaped' });
+    }
+    return risky;
+  }
+
+  // 单表达式（变量 / 调用 / 字面量）
+  const r = classifyFragment(trimmed, ctx);
+  if (!r.safe) risky.push({ exprSnippet: trimmed.slice(0, 80), reason: r.reason || 'dynamic-html-source' });
+  return risky;
+}
+
+/** 为该文件构建变量一级回溯器：identifier -> 最近一次赋值的 RHS 表达式串。 */
+function makeResolver(text) {
+  // 收集 (const|let|var|) id = RHS  （RHS 取到行末/分号，用 readExpression 更稳，但此处轻量）
+  const assigns = new Map(); // id -> array of {idx, rhs}
+  const re = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const id = m[1];
+    const start = re.lastIndex;
+    const { rhs } = readExpression(text, start);
+    if (!assigns.has(id)) assigns.set(id, []);
+    assigns.get(id).push({ idx: m.index, rhs });
+  }
+  // 也收集 `id += ...` 追加模式（拼接累积）—— 视为风险来源，返回 null 让上层按变量判风险
+  return function resolve(id, beforeIdx = Infinity, depth = 0) {
+    const list = assigns.get(id);
+    if (!list || depth > 2) return null;
+    let best = null;
+    for (const a of list) if (a.idx <= beforeIdx && (!best || a.idx > best.idx)) best = a;
+    if (!best) best = list[list.length - 1];
+    return best ? best.rhs : null;
+  };
+}
+
+/** 主入口：扫描一组文本，返回 { count, samples }。 */
+function scanInnerHtmlInterpolation(texts) {
+  const samples = [];
+  let count = 0;
+
+  // sink 正则：(需要区分赋值 = / +=，且排除 == / =>)
+  const assignmentRe = /\.(innerHTML|outerHTML)\s*(?:=(?![=>])|\+=)\s*/g;
+  const insertAdjRe = /\binsertAdjacentHTML\s*\(\s*[^,)]+,\s*/g;
+  const docWriteRe = /\bdocument\.write(?:ln)?\s*\(\s*/g;
+  const svelteHtmlRe = /\{@html\s+/g;
+
+  for (const { file, text, ext } of texts) {
+    // 只为 JS 类文件与 .svelte/.html 建立解析器
+    const resolver = makeResolver(text);
+    const ctx = { resolve: (id) => resolver(id, Infinity, 0), resolveDeep: (id) => resolver(id, Infinity, 1) };
+
+    const sinks = [];
+    let m;
+    for (const [re, kind] of [
+      [assignmentRe, 'assign'],
+      [insertAdjRe, 'arg'],
+      [docWriteRe, 'arg'],
+      [svelteHtmlRe, 'brace'],
+    ]) {
+      re.lastIndex = 0;
+      while ((m = re.exec(text))) {
+        const start = re.lastIndex;
+        // 跳过空赋值 `= ''` 等：readExpression 会得到空串，随后无片段
+        const { rhs } = readExpression(text, start, { arg: kind === 'arg', brace: kind === 'brace' });
+        sinks.push({ idx: m.index, rhs, kind });
+      }
+    }
+    // 去重（同一 idx 只处理一次）
+    const seen = new Set();
+    for (const s of sinks) {
+      if (seen.has(s.idx)) continue;
+      seen.add(s.idx);
+      const line = lineAt(text, s.idx);
+      const risky = analyzeRhs(s.rhs, ctx);
+      for (const r of risky) {
+        count++;
+        if (samples.length < MAX_RISK_SAMPLES) {
+          const rawLine = text.split(/\r?\n/)[line - 1] || '';
+          samples.push({
+            file,
+            line,
+            snippet: rawLine.trim().slice(0, 160),
+            expr: r.exprSnippet.slice(0, 120),
+            reason: r.reason,
+          });
+        }
+      }
+    }
+  }
+
+  return { count, samples };
+}
+
 /* ---------------------------- 契约比对 ---------------------------- */
 
 function diffContract(base, cur) {
@@ -427,6 +858,7 @@ async function main() {
   const svelteViolations = scanSvelte(texts, svelteMajor);
   const antiCheat = scanAntiCheat(texts, css);
   const ux = scanUxSignals(cssTexts, texts);
+  const innerHTML = scanInnerHtmlInterpolation(texts);
 
   const outDir = resolve(o.out);
   await mkdir(outDir, { recursive: true });
@@ -434,6 +866,8 @@ async function main() {
   let missingHooks = [], missingViewAnchors = [], importantIncreased = false, hiddenInteractiveIncreased = false;
   let baselineCss = null;
   let baselineMissing = false;
+  let baselineInnerHTMLCount = null;
+  let innerHTMLIncreased = false;
   if (o.verify) {
     try {
       const baseline = JSON.parse(await readFile(join(outDir, 'baseline', 'static-audit.json'), 'utf8'));
@@ -445,11 +879,26 @@ async function main() {
         importantIncreased = css.importantCount > baselineCss.importantCount;
         hiddenInteractiveIncreased = css.hiddenInteractiveRules > baselineCss.hiddenInteractiveRules;
       }
+      // 安全：innerHTML 未转义插值 —— 类似 hardcodedColors 的 importantIncreased 口径：新增即报
+      const baseSec = baseline.security && baseline.security.innerHTMLInterpolation;
+      if (baseSec) {
+        baselineInnerHTMLCount = baseSec.count;
+        innerHTMLIncreased = innerHTML.count > baseSec.count;
+      }
     } catch (_) {
       baselineMissing = true;
       process.stderr.write(`[ui-static] ⚠ 未找到或无法读取基准文件: ${join(outDir, 'baseline', 'static-audit.json')}\n`);
     }
   }
+
+  const security = {
+    innerHTMLInterpolation: {
+      count: innerHTML.count,
+      samples: innerHTML.samples,
+      baselineCount: baselineInnerHTMLCount,
+      increased: innerHTMLIncreased,
+    },
+  };
 
   const result = {
     generatedAt: new Date().toISOString(),
@@ -463,6 +912,7 @@ async function main() {
     contractIntact: !baselineMissing && missingHooks.length === 0,
     css,
     ux,
+    security,
     svelte: { violations: svelteViolations },
     antiCheat: {
       ...antiCheat,
@@ -498,6 +948,7 @@ IME 防护      : ${antiCheat.ime.risky ? '⚠ 有 input 监听但缺 isComposin
 交互体验信号  : focus-visible=${ux.focusVisibleRules} outline抑制=${ux.focusOutlineSuppress} reduced-motion=${ux.hasAnimation && !ux.prefersReducedMotion ? '⚠ 缺' : (ux.prefersReducedMotion ? '有' : '—')} 缩放受限=${ux.zoomDisabled ? '⚠' : '否'} aria-live=${ux.ariaLiveRegions} skipLink=${ux.skipLink ? '有' : '无'} safe-area=${ux.safeAreaInsets}
 ${o.verify ? `硬契约丢失    : ${baselineMissing ? '⚠ 缺少 baseline/static-audit.json（未完成契约比对）' : `${missingHooks.length} 项 ${missingHooks.length ? '⚠ ' + JSON.stringify(missingHooks.slice(0, 6)) : '✓'}`}\n视图锚点变化  : ${missingViewAnchors.length} 项（非阻断）` : ''}
 反作弊        : ${antiCheat.importantIncreased || antiCheat.hiddenInteractiveIncreased ? '⚠ 检测到 !important / display:none 异常增长' : '✓ 正常'}
+安全(XSS)     : innerHTML 未转义插值=${innerHTML.count}${o.verify ? (baselineInnerHTMLCount != null ? `（基线 ${baselineInnerHTMLCount}，${innerHTMLIncreased ? '⚠ 新增' : '✓ 未增长'}）` : '') : ''}
 [ui-static] 结果: ${staticPath}
 `);
   if (baselineMissing) process.exitCode = 1;
