@@ -1286,6 +1286,37 @@ function detectDataState() {
 /* v5.0 交互体验采集（移动端输入字号 / 状态播报 / skip link / 输入属性）    */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 拇指区分布（WCAG 2.5.7 / Material 3 / Apple HIG，参考信号，不阻断）。
+ * 输入首屏内可点元素中心 y 坐标数组与视口高，按 y 三分段统计：
+ *   top 0–25%、middle 25–75%、bottom 75–100%（视口外坐标忽略）。
+ * 纯函数，便于在 Node 侧用假数据回归测试（probe 只负责采集 centers）。
+ */
+export function computeThumbZone(centers, viewportHeight) {
+  const vh = Number(viewportHeight) || 0;
+  const seg = { top: 0, middle: 0, bottom: 0 };
+  const list = Array.isArray(centers) ? centers : [];
+  for (const c of list) {
+    if (typeof c !== 'number' || !Number.isFinite(c) || vh <= 0) continue;
+    if (c < 0 || c > vh) continue; // 首屏外不计
+    const frac = c / vh;
+    if (frac < 0.25) seg.top++;
+    else if (frac <= 0.75) seg.middle++;
+    else seg.bottom++;
+  }
+  const total = seg.top + seg.middle + seg.bottom;
+  const ratio = (n) => (total ? +(n / total).toFixed(3) : 0);
+  const topRatio = ratio(seg.top);
+  const topHeavy = total > 0 && topRatio > 0.6;
+  return {
+    total,
+    top: seg.top, middle: seg.middle, bottom: seg.bottom,
+    topRatio, middleRatio: ratio(seg.middle), bottomRatio: ratio(seg.bottom),
+    topHeavy,
+    hint: topHeavy ? '主操作集中在顶部（拇指区难触达），建议将主操作下移至中/下段' : null,
+  };
+}
+
 function collectUxAudit() {
   function pathOf(el) {
     let seg = el.tagName ? el.tagName.toLowerCase() : '?';
@@ -1338,6 +1369,17 @@ function collectUxAudit() {
   const withInputmode = inputs.filter((el) => el.hasAttribute('inputmode')).length;
   const withAutocomplete = inputs.filter((el) => el.hasAttribute('autocomplete')).length;
 
+  // 5) 拇指区可点元素中心 y（首屏内），交由 computeThumbZone 在 Node 侧分段
+  const vh = window.innerHeight;
+  const thumbCenters = [];
+  for (const el of document.querySelectorAll('a[href], button, input, select, [role="button"]')) {
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    const cy = r.top + r.height / 2;
+    if (cy < 0 || cy > vh) continue;
+    thumbCenters.push(+cy.toFixed(1));
+  }
+
   return {
     inputCount: fields.length,
     inputFontSmallCount: smallFont.length,
@@ -1347,6 +1389,8 @@ function collectUxAudit() {
     inputTotal: inputs.length,
     inputsWithInputmode: withInputmode,
     inputsWithAutocomplete: withAutocomplete,
+    // 原始采集，主流程在 Node 侧用 computeThumbZone() 计算并落 telemetry.uxAudit.thumbZone
+    thumbZoneRaw: { centers: thumbCenters, viewportHeight: vh },
   };
 }
 
@@ -1916,6 +1960,11 @@ async function main() {
           storageKeys = await page.evaluate(collectStorageKeys);
           dataState = await page.evaluate(detectDataState);
           uxAudit = await page.evaluate(collectUxAudit);
+          if (uxAudit && uxAudit.thumbZoneRaw) {
+            const raw = uxAudit.thumbZoneRaw;
+            uxAudit.thumbZone = computeThumbZone(raw.centers, raw.viewportHeight);
+            delete uxAudit.thumbZoneRaw;
+          }
           nonTextContrast = await page.evaluate(collectNonTextContrast);
           // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
           try {
@@ -2249,6 +2298,7 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 ── v5.0 交互体验（I01–I08）────────────────────────────────
 输入字号<16 : ${t.uxAudit ? t.uxAudit.inputFontSmallCount + '/' + t.uxAudit.inputCount + ' 个输入控件' : 'N/A'}   aria-live: ${t.uxAudit ? t.uxAudit.ariaLiveCount : 'N/A'}   skipLink: ${t.uxAudit ? (t.uxAudit.skipLink ? '✓ 有' : '— 无') : 'N/A'}
 输入属性    : ${t.uxAudit ? 'inputmode=' + t.uxAudit.inputsWithInputmode + ' autocomplete=' + t.uxAudit.inputsWithAutocomplete + ' / ' + t.uxAudit.inputTotal + ' 输入框' : 'N/A'}
+拇指区分布  : ${t.uxAudit && t.uxAudit.thumbZone ? 'top=' + t.uxAudit.thumbZone.top + '(占' + Math.round(t.uxAudit.thumbZone.topRatio * 100) + '%) mid=' + t.uxAudit.thumbZone.middle + ' bot=' + t.uxAudit.thumbZone.bottom + (t.uxAudit.thumbZone.topHeavy ? '  ⚠ 主操作偏顶部（信号，不阻断）' : '') : 'N/A'}
 非文本对比  : ${t.nonTextContrast ? t.nonTextContrast.below3to1 + '/' + t.nonTextContrast.checked + ' 处 <3:1（信号，不阻断）' : 'N/A'}
 文本间距    : ${s.textSpacing ? (s.textSpacing.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
@@ -2280,7 +2330,11 @@ ${lines.join('\n')}
 `);
 }
 
-main().catch((err) => {
-  process.stderr.write(`[ui-probe] 致命错误: ${err && err.stack ? err.stack : err}\n`);
-  process.exit(1);
-});
+// 仅在直接执行时运行 main，作为模块被 import（如回归测试）时不触发
+const __isDirectRun = !!process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (__isDirectRun) {
+  main().catch((err) => {
+    process.stderr.write(`[ui-probe] 致命错误: ${err && err.stack ? err.stack : err}\n`);
+    process.exit(1);
+  });
+}

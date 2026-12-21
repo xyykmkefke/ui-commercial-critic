@@ -10,8 +10,8 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| `bin/probe.mjs` | 确定性仿真（时钟暂停/动画定格/HAR）、多视口 + 冷启动抓拍、SoM 数字角标、Axe WCAG 2.2 AA + APCA $L^c$、遮挡/截断/热区拥挤/阅读顺序/光学对齐、计算美学、渲染管线审计、150% 缩放/2000 条克隆/离线韧性压测、`--verify` 像素差分 |
-| `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长）、**安全（`innerHTML` 未转义插值）** |
+| `bin/probe.mjs` | 确定性仿真（时钟暂停/动画定格/HAR）、多视口 + 冷启动抓拍、SoM 数字角标、Axe WCAG 2.2 AA + APCA $L^c$、遮挡/截断/热区拥挤/阅读顺序/光学对齐、计算美学、渲染管线审计、拇指区分布（`thumbZone` 参考）、150% 缩放/2000 条克隆/离线韧性压测、`--verify` 像素差分 |
+| `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长）、**安全（`innerHTML` 未转义插值）**、**拖动替代（`dragAlternative` 参考）** |
 | `bin/crawler.mjs` | 无损状态空间漫游：过滤破坏性控件、DOM 骨架指纹去重、逐状态截图、Escape 可逆性、Hash 返回滚动恢复 |
 | `bin/gatekeeper.mjs` | 确定性放行裁判：Schema 校验 + 6 项硬阻断 + 4 项软警告，`exit 0/1` |
 | `SKILL.md` + `references/` | 渐进式评审引擎：4 条红线、功能契约锁、公理库、有界自我修正闭环（最多 3 轮） |
@@ -118,8 +118,8 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 
 在原有视觉/性能检查之外，按 Nielsen、Shneiderman、WCAG 2.2、Material Design 3 / Apple HIG 补充交互体验信号（详见 `SKILL.md` 公理 `[I01]–[I08]`）：
 
-- `probe`：`uxAudit`（移动端输入字号 <16px、aria-live 数、skip link、inputmode/autocomplete 覆盖）、`stress.textSpacing`（WCAG 1.4.12 文本间距注入后溢出）；新增自动判定 `I02`（输入字号 <16px，P1）、`I07`（文本间距溢出，P1）。
-- `static-audit`：`ux` 字段（`prefersReducedMotion`、`focusVisibleRules`、`focusOutlineSuppress`、`zoomDisabled`、`safeAreaInsets`、`ariaLiveRegions`、`skipLink`、`confirmUndoHints`）。
+- `probe`：`uxAudit`（移动端输入字号 <16px、aria-live 数、skip link、inputmode/autocomplete 覆盖、**`thumbZone` 首屏拇指区可点元素 y 三分段分布**）、`stress.textSpacing`（WCAG 1.4.12 文本间距注入后溢出）；新增自动判定 `I02`（输入字号 <16px，P1）、`I07`（文本间距溢出，P1）。
+- `static-audit`：`ux` 字段（`prefersReducedMotion`、`focusVisibleRules`、`focusOutlineSuppress`、`zoomDisabled`、`safeAreaInsets`、`ariaLiveRegions`、`skipLink`、`confirmUndoHints`、**`dragAlternative` 自定义拖拽的键盘/按钮替代线索**）。
 - 理论检查报告与缺口清单：`../frontend-opt/evidence/ui-critic-theory-audit-20261221.md`（本工作区）。
 
 ### 探针已知口径（五仓试点固化，2026-12-20）
@@ -153,6 +153,17 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 | 对齐轴统计 | 横向滚动容器里滚出视口的项也计入左边缘轴 | 5.1.1：`collectAesthetics()` 按祖先滚动/裁剪容器 + 视口裁剪后再统计轴 |
 
 > 4 条回归测试见 `tests/probe-v51.test.mjs`，二段确认测试见 `tests/crawler-escape.test.mjs`。改口径会改变五仓基线，重跑证据见 `frontend-opt/evidence/takeover-20261221/final-*/`。
+
+### v5.2 参考信号（不阻断，2026-12-21 R5-E）
+
+补充两条「只加参考、不新增硬阻断」的盲区信号，避免让五仓已通过基线失效：
+
+| 信号 | 位置 | 口径 |
+|---|---|---|
+| `ux.dragAlternative` | `static-audit.json` → `ux.dragAlternative` | 扫描自定义拖拽来源（`draggable="true"` / `dragstart` 监听 / `pointerdown`+`pointermove` 指针拖拽 / `touchmove` 拖动排序或滑块），并给 `{ count, missingAlternative, samples:[{file,line,kind,hasAlternative}] }`。`hasAlternative` 为**文件级近似**：同文件存在 `aria-keyshortcuts` / `role="slider"` / `<input type=range>` / 上移·下移·置顶按钮文案 / 方向键（Arrow*）处理即视为有替代。 |
+| `telemetry.uxAudit.thumbZone` | `probe` 390×844 主视口 | 统计首屏可点元素（`a/button/input/select/[role=button]`）中心 y 的三分段分布 `top 0–25% / middle 25–75% / bottom 75–100%`（边界归 middle），输出各段数量、占比；`top` 占比 >60% 时给 `topHeavy:true` + 一条软提示。 |
+
+> 均为**参考信号，不进入 `gatekeeper` 硬阻断，不影响 `contractIntact`**。回归测试见 `tests/r5e-signals.test.mjs`（4 条），五仓回扫见 `frontend-opt/evidence/audit-round3-20261221/r5e/`。已知局限：`hasAlternative` 按同文件判定，跨文件组件库替代会漏判；`pointerdown+pointermove` 长按手势（移动即取消）可能被计为指针拖拽。
 
 ### 安全静态门禁：`innerHTML` 插值转义（v5.1.1）
 

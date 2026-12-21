@@ -292,6 +292,54 @@ function scanAntiCheat(texts, css) {
   };
 }
 
+/* ---------------------------- v5.2 拖动替代静态信号（参考，不阻断） ---------------------------- */
+/*
+ * WCAG 2.5.7「拖动动作」：自定义拖拽（HTML5 DnD / pointer 拖拽 / touch 拖动排序、滑块）必须
+ * 提供键盘或按钮替代路径。纯静态无法证明「相邻按钮」是否真的实现同一功能，故本信号只做
+ * 参考：报告拖动来源，并标注同文件是否存在「可能的替代线索」。
+ *
+ * 替代线索（file 级近似）：aria-keyshortcuts / role="slider" / <input type=range> /
+ * 上移·下移·置顶·移到底 等按钮文案 / 方向键（ArrowUp/Down/Left/Right）键盘处理。
+ * 局限：替代可能跨文件（组件库），此近似按「同文件」判定，跨文件情形会漏判为无替代。
+ */
+
+const DRAG_ALT_RE = /aria-keyshortcuts|role\s*=\s*["']?slider\b|type\s*=\s*["']?range\b|<input[^>]*\brange\b|上移|下移|置顶|置底|移到顶部|移到末尾|移到底部|move\s*up|move\s*down|moveUp|moveDown|move-up|move-down|Arrow(?:Up|Down|Left|Right)/i;
+const DRAG_SCAN_EXT = new Set(['.html', '.htm', '.js', '.mjs', '.ts', '.svelte']);
+
+function scanDragAlternatives(texts) {
+  const samples = [];
+  let count = 0;
+  let missingAlternative = 0;
+  for (const { file, text, ext } of texts) {
+    if (!DRAG_SCAN_EXT.has(ext)) continue;
+    const lines = text.split(/\r?\n/);
+    const hasAlternative = DRAG_ALT_RE.test(text);
+    const hasPointerDrag = /pointerdown/i.test(text) && /pointermove/i.test(text);
+
+    const found = [];
+    lines.forEach((line, i) => {
+      // HTML5 原生拖拽属性
+      if (/\bdraggable\s*=\s*(?:"true"|'true'|\{true\}|true\b)/i.test(line)) found.push({ line: i + 1, kind: 'draggable-attr' });
+      // drag 事件监听（addEventListener('dragstart') / on:dragstart / onDragStart）
+      else if (/\bdragstart\b|onDragStart/i.test(line)) found.push({ line: i + 1, kind: 'dragstart' });
+      // 触摸拖动（自定义 touchmove 定位/排序/滑块）
+      else if (hasPointerDrag ? false : /\btouchmove\b/i.test(line)) found.push({ line: i + 1, kind: 'touch-drag' });
+    });
+    // pointerdown + pointermove 组合 = 自定义指针拖拽（每文件记一次，定位到首个 pointermove）
+    if (hasPointerDrag && !found.some((f) => f.kind === 'draggable-attr' || f.kind === 'dragstart')) {
+      const idx = lines.findIndex((l) => /pointermove/i.test(l));
+      found.push({ line: idx >= 0 ? idx + 1 : 1, kind: 'pointer-drag' });
+    }
+
+    for (const f of found) {
+      count++;
+      if (!hasAlternative) missingAlternative++;
+      if (samples.length < 40) samples.push({ file, line: f.line, kind: f.kind, hasAlternative });
+    }
+  }
+  return { count, missingAlternative, samples };
+}
+
 /* ---------------------------- v5.0 交互体验静态信号 ---------------------------- */
 
 function scanUxSignals(cssTexts, texts) {
@@ -318,6 +366,8 @@ function scanUxSignals(cssTexts, texts) {
     skipLink: /href\s*=\s*["']#(?:main|content|grid|list|app|root)["']|skip[\s-]?link|skip\s+to\s+(?:main|content)|跳到主(?:要)?内容|跳至正文|跳到[^\s<]{0,8}列表|前往主(?:要)?内容|跳过导航/i.test(code),
     // N05/N03：破坏性操作的确认或撤销线索（弱证据，仅作信号）
     confirmUndoHints: countCode(/\bconfirm\s*\(|beforeunload|\bundo\b|撤销/g),
+    // WCAG 2.5.7：自定义拖拽是否有键盘/按钮替代（参考信号，不阻断）
+    dragAlternative: scanDragAlternatives(texts),
   };
 }
 
@@ -946,6 +996,7 @@ CSS 架构      : 硬编码色=${c.hardcodedColors.count} 重排过渡=${c.nonCo
 Svelte 违规   : ${svelteViolations.length} 处
 IME 防护      : ${antiCheat.ime.risky ? '⚠ 有 input 监听但缺 isComposing 防护' : '✓ 无风险'}
 交互体验信号  : focus-visible=${ux.focusVisibleRules} outline抑制=${ux.focusOutlineSuppress} reduced-motion=${ux.hasAnimation && !ux.prefersReducedMotion ? '⚠ 缺' : (ux.prefersReducedMotion ? '有' : '—')} 缩放受限=${ux.zoomDisabled ? '⚠' : '否'} aria-live=${ux.ariaLiveRegions} skipLink=${ux.skipLink ? '有' : '无'} safe-area=${ux.safeAreaInsets}
+拖动替代(参考): 拖动源=${ux.dragAlternative.count} 缺替代=${ux.dragAlternative.missingAlternative}
 ${o.verify ? `硬契约丢失    : ${baselineMissing ? '⚠ 缺少 baseline/static-audit.json（未完成契约比对）' : `${missingHooks.length} 项 ${missingHooks.length ? '⚠ ' + JSON.stringify(missingHooks.slice(0, 6)) : '✓'}`}\n视图锚点变化  : ${missingViewAnchors.length} 项（非阻断）` : ''}
 反作弊        : ${antiCheat.importantIncreased || antiCheat.hiddenInteractiveIncreased ? '⚠ 检测到 !important / display:none 异常增长' : '✓ 正常'}
 安全(XSS)     : innerHTML 未转义插值=${innerHTML.count}${o.verify ? (baselineInnerHTMLCount != null ? `（基线 ${baselineInnerHTMLCount}，${innerHTMLIncreased ? '⚠ 新增' : '✓ 未增长'}）` : '') : ''}

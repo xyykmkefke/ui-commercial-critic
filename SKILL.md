@@ -314,7 +314,13 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
 - **豁免写法**：数据字段包 `escapeHtml()` / `esc()` / `escapeAttr()` 后再插值；或改用 `textContent` / `createElement` 写文本。纯静态 HTML 结构、纯字面量三元、已转义片段变量不算风险。
 - **判读三分类**：真未转义（需修，按公理 [A05] 安全面修）/ 误报（片段构造函数、数值计数器、内部常量标签、先拼接后 `esc()` 的变量——在报告写清理由）/ 无法静态判定（压缩产物、运行时拼接，标待人工）。`--verify` 下 `count` 高于基线即 `increased:true`（新增即报），该信号暂不阻断 gatekeeper，需人工定性。
 
-**Don't**
+**参考信号（v5.2，不阻断门禁）**
+
+- **拖动替代 `[I08]`·WCAG 2.5.7**（`static-audit.json` → `ux.dragAlternative`）：扫描自定义拖拽来源 `draggable="true"` / `dragstart` 监听 / `pointerdown`+`pointermove` 指针拖拽 / `touchmove` 拖动排序或滑块，输出 `{ count, missingAlternative, samples:[{file,line,kind,hasAlternative}] }`。`hasAlternative` 为**文件级近似**——同文件存在 `aria-keyshortcuts` / `role="slider"` / `<input type=range>` / 上移·下移·置顶按钮文案 / 方向键处理即视为有替代。`missingAlternative>0` 仅是「可能有拖拽无替代」的线索，需人工确认。
+- **拇指区分布 `[I08]`·Material 3 / Apple HIG**（`telemetry.uxAudit.thumbZone`，390×844 主视口）：首屏可点元素中心 y 的 `top(0–25%)/middle(25–75%)/bottom(75–100%)` 三分段数量与占比；`top` 占比 >60% 时 `topHeavy:true` 并给软提示「主操作偏顶部」。仅作布局可达性参考，不阻断。
+- 二者均**不进入 `gatekeeper` 硬阻断，不影响 `contractIntact`**；回归测试 `tests/r5e-signals.test.mjs`。
+
+
 - 不要凭截图编造像素、对比度、热区数字。
 - 不要引入目标技术栈之外的新依赖或框架。
 - 不要为了视觉简洁删减业务字段或事件逻辑。
