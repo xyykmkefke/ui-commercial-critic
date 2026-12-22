@@ -1,23 +1,25 @@
 {
   "name": "ui-commercial-critic",
-  "version": "5.2.0",
-  "description": "商业级前端 UI/UX 审计与验证编译器：确定性仿真 + SoM/APCA/Axe + 计算美学 + 静态契约审计 + 硬性放行门禁。",
+  "version": "5.3.0",
+  "description": "商业级前端 UI/UX 审计与验证编译器：确定性仿真 + 偏好/状态矩阵 + SoM/APCA/Axe + 计算美学 + 静态契约审计 + 硬性放行门禁 + 探针自校准。",
   "type": "module",
   "private": true,
   "bin": {
     "ui-probe": "./bin/probe.mjs",
     "ui-crawl": "./bin/crawler.mjs",
     "ui-static": "./bin/static-audit.mjs",
-    "ui-gate": "./bin/gatekeeper.mjs"
+    "ui-gate": "./bin/gatekeeper.mjs",
+    "ui-selftest": "./bin/selftest-probe.mjs"
   },
   "scripts": {
     "probe": "node bin/probe.mjs",
     "crawl": "node bin/crawler.mjs",
     "static": "node bin/static-audit.mjs",
     "gate": "node bin/gatekeeper.mjs",
+    "selftest": "node bin/selftest-probe.mjs",
     "baseline": "node bin/probe.mjs --save-baseline",
     "verify": "node bin/probe.mjs --verify",
-    "check": "node --check bin/probe.mjs && node --check bin/crawler.mjs && node --check bin/static-audit.mjs && node --check bin/gatekeeper.mjs",
+    "check": "node --check bin/probe.mjs && node --check bin/crawler.mjs && node --check bin/static-audit.mjs && node --check bin/gatekeeper.mjs && node --check bin/selftest-probe.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "keywords": [

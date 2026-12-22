@@ -207,6 +207,9 @@ description: 商业级前端 UI/UX 自主复查与架构级重构引擎。当用
 ### Step 1：无头浏览器实测快照（Telemetry Fact Sheet）
 
 - 运行：`node bin/probe.mjs <target> --verify --project-dir <project-dir>`（本地目录自动起临时静态服务；`--executable` 可指定 Chromium）。
+- **多态取证（v5.3）**：`--color-scheme dark` / `--reduced-motion reduce` / `--forced-colors active` 模拟系统偏好；`--seed <file.json>` 先写入 localStorage / IndexedDB（或自定义 js）再 reload，用来测「已收藏 / 已选中 / 有历史」这类真实业务态；`--tag <name>` 把结果落到子目录，便于 5 仓 × 2 态批量跑（`bin/run-matrix.sh` 是现成模板）。**只测空库 + 浅色等于没测**：上一轮就是因为在空库下 `＋想看` 从未渲染，把 115 处折行判成了「已修复」。
+- **判据可信度自检**：`node bin/selftest-probe.mjs`。9 个故意坏页必须全部命中、7 个好页必须零误报，否则 exit 1。**改过 probe 的判据后必须跑一次**——判据写错不会报错，只会安静返回 0（`-webkit-line-clamp` 取到字符串 `'none'` 曾让「文本硬裁剪」恒为 0）。
+- `A10` 是加载期致命错误：内联脚本被 CSP 拒绝执行时页面白屏，而所有缺陷计数都是 0。改动单文件应用的内联脚本后，务必先跑 `scripts/check-csp.mjs --write` 重算哈希再测。
 - **直接引用** `telemetry.json`、`static-audit.json` 与截图中的实证数据，逐项列出：
   - `gateMetrics`：`hasHorizontalOverflow` / `smallTouchTargets` / `occludedTargets` / `apcaViolations` / `tbtMs` / `cls` / `offlineResilient` / `consoleErrors`
   - `aesthetics`：`gestaltProximityRatio` / `alignmentAxesCount` / `whitespaceRatio`

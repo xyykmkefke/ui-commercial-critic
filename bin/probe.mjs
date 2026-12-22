@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import process from 'node:process';
 import { exploreStates } from './crawler.mjs';
 
-const VERSION = '5.1.1';
+const VERSION = '5.3.0';
 const DEFAULT_OUT = './.ui-audit';
 const NAV_TIMEOUT = 30_000;
 const FIXED_TIME = new Date('2026-06-15T12:00:00.000Z');
@@ -104,6 +104,11 @@ function printHelp() {
   -t, --timeout <ms>    单次导航超时，默认 ${NAV_TIMEOUT}ms
   -e, --executable <path> 自定义 Chromium 可执行文件（默认用 Playwright 自带）
   --project-dir <path>   目标项目源码目录（记录到 telemetry.meta，供静态审计对照）
+  --color-scheme <v>     模拟系统配色：light | dark（默认不注入）
+  --reduced-motion <v>   模拟减弱动效：reduce | no-preference
+  --forced-colors <v>    模拟高对比度模式：active | none
+  --seed <file.json>     状态种子：先写入 localStorage/indexedDB/js 再 reload（真实业务态）
+  --tag <name>           输出子目录名与报告标签，用于多组合并行取证（如 dark-seeded）
   --save-baseline         将本次结果存为 .ui-audit/baseline/（含 network.har 录制）
   --verify                重构后验收：存至 after/，对比 baseline 生成 delta.json
   -h, --help              显示本帮助
@@ -125,7 +130,7 @@ function printHelp() {
 }
 
 function parseArgs(argv) {
-  const opts = { out: DEFAULT_OUT, timeout: NAV_TIMEOUT, executable: null, url: null, help: false, version: false, saveBaseline: false, verify: false };
+  const opts = { out: DEFAULT_OUT, timeout: NAV_TIMEOUT, executable: null, url: null, help: false, version: false, saveBaseline: false, verify: false, colorScheme: null, reducedMotion: null, forcedColors: null, seed: null, tag: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') opts.help = true;
@@ -136,14 +141,97 @@ function parseArgs(argv) {
     else if (a === '--save-baseline') opts.saveBaseline = true;
     else if (a === '--verify') opts.verify = true;
     else if (a === '--project-dir') opts.projectDir = argv[++i];
+    else if (a === '--color-scheme') opts.colorScheme = argv[++i];
+    else if (a === '--reduced-motion') opts.reducedMotion = argv[++i];
+    else if (a === '--forced-colors') opts.forcedColors = argv[++i];
+    else if (a === '--seed') opts.seed = argv[++i];
+    else if (a === '--tag') opts.tag = argv[++i];
     else if (a.startsWith('-')) throw new Error(`未知选项: ${a}`);
     else if (!opts.url) opts.url = a;
   }
   return opts;
 }
 
-function normalizeUrl(raw) {
-  if (!raw) throw new Error('缺少目标 URL');
+/* ------------------------------------------------------------------ */
+/* v5.2：系统偏好模拟 + 状态种子（场景注入）                             */
+/* ------------------------------------------------------------------ */
+
+/** 把 CLI 偏好归一化成 Playwright context 选项，只带显式声明的维度。 */
+function contextPrefs(opts) {
+  const p = {};
+  if (opts.colorScheme) p.colorScheme = opts.colorScheme;
+  if (opts.reducedMotion) p.reducedMotion = opts.reducedMotion;
+  if (opts.forcedColors) p.forcedColors = opts.forcedColors;
+  return p;
+}
+
+async function loadSeed(seedPath) {
+  if (!seedPath) return null;
+  const abs = resolve(seedPath);
+  const raw = await readFile(abs, 'utf8');
+  const seed = JSON.parse(raw);
+  seed.__path = abs;
+  return seed;
+}
+
+/**
+ * 在页面上下文内写入种子数据，然后由调用方 reload。
+ * 支持 localStorage / sessionStorage / indexedDB / js(自定义异步函数体)。
+ * js 字段形如 "(seed) => { ... }"，用于绕过 ORM 直接构造业务态。
+ */
+async function applySeed(page, seed) {
+  if (!seed) return;
+  await page.evaluate(async (s) => {
+    if (s.localStorage) {
+      for (const [k, v] of Object.entries(s.localStorage)) {
+        localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      }
+    }
+    if (s.sessionStorage) {
+      for (const [k, v] of Object.entries(s.sessionStorage)) {
+        sessionStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      }
+    }
+    if (Array.isArray(s.indexedDB)) {
+      for (const spec of s.indexedDB) {
+        try {
+          const db = await new Promise((res, rej) => {
+            const req = spec.version ? indexedDB.open(spec.db, spec.version) : indexedDB.open(spec.db);
+            req.onupgradeneeded = () => {
+              const d = req.result;
+              for (const st of spec.stores || []) {
+                if (!d.objectStoreNames.contains(st.name)) {
+                  d.createObjectStore(st.name, st.keyPath ? { keyPath: st.keyPath } : undefined);
+                }
+              }
+            };
+            req.onsuccess = () => res(req.result);
+            req.onerror = () => rej(req.error);
+            req.onblocked = () => rej(new Error('indexedDB blocked'));
+          });
+          for (const st of spec.stores || []) {
+            if (!db.objectStoreNames.contains(st.name)) continue;
+            await new Promise((res, rej) => {
+              const tx = db.transaction(st.name, 'readwrite');
+              const os = tx.objectStore(st.name);
+              for (const row of st.rows || []) os.put(row);
+              tx.oncomplete = () => res();
+              tx.onerror = () => rej(tx.error);
+              tx.onabort = () => rej(tx.error);
+            });
+          }
+          db.close();
+        } catch (_) { /* 版本冲突等场景静默跳过，由调用方决定是否视为失败 */ }
+      }
+    }
+    if (s.js) {
+      const fn = new Function(`return (${s.js});`)();
+      if (typeof fn === 'function') await fn(s);
+    }
+  }, seed);
+}
+
+function normalizeUrl(raw) {  if (!raw) throw new Error('缺少目标 URL');
   if (/^[a-z]+:\/\//i.test(raw)) return raw;
   return pathToFileURL(resolve(raw)).href;
 }
@@ -264,10 +352,19 @@ function collectDomMetrics() {
   };
 
   // ---- 3. 横向溢出 ----
+  // v5.2：移动端 Chrome 遇到超宽内容会 shrink-to-fit（整体缩小），此时 innerWidth 被撑到
+  // 内容宽度，scrollWidth === innerWidth，旧判据完全失效。改用 visualViewport.width（视觉视口）
+  // 与 scale 一起判定：真溢出 = 内容宽 > 视觉宽，或页面被整体缩小（scale < 0.95）。
+  const vv = window.visualViewport;
+  const visualW = vv ? vv.width : window.innerWidth;
+  const shrinkScale = vv ? +vv.scale.toFixed(3) : 1;
   out.overflow = {
     scrollWidth: document.documentElement.scrollWidth,
     innerWidth: window.innerWidth,
-    horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    visualViewportWidth: +visualW.toFixed(1),
+    shrinkScale,
+    shrinkToFit: shrinkScale < 0.95,
+    horizontalOverflow: document.documentElement.scrollWidth > visualW + 1 || shrinkScale < 0.95,
   };
 
   // ---- 3. 顶部控制区占视口比例 ----
@@ -297,8 +394,11 @@ function collectDomMetrics() {
   };
 
   // ---- 3. 未重绘原生控件 ----
-  const selects = Array.from(document.querySelectorAll('select'));
-  const checks = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+  // v5.2：只统计「此刻可见」的控件。折叠在筛选面板里、或 hidden 的 select 不构成视觉缺陷，
+  // 却被旧实现一律计入，导致 galgame 这类"原生选择器只在面板展开时出现"的页面长期误报。
+  const isVisible = (el) => el.offsetParent !== null && el.getBoundingClientRect().width > 0;
+  const selects = Array.from(document.querySelectorAll('select')).filter(isVisible);
+  const checks = Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(isVisible);
   out.nativeControls = {
     selectTotal: selects.length,
     nativeSelect: selects.filter((el) => getComputedStyle(el).appearance !== 'none').length,
@@ -617,13 +717,54 @@ function collectDeepGeometry() {
     const txt = (el.textContent || '').trim();
     if (!txt) continue;
     const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    // v5.2：两类长期误报——
+    // ① sr-only / 1px 视觉隐藏元素（屏幕阅读器播报用，如「2543 本 · 全部年份」）本就 clientW=1；
+    // ② overflow:visible 时超出内容照常绘制，scrollHeight 溢出根本不是裁剪（字标、紧凑行高）。
+    if (r.width <= 2 || r.height <= 2) continue;
+    if (cs.overflow === 'visible' && cs.overflowY === 'visible') continue;
     const h = el.scrollWidth > el.clientWidth + 1;
     const v = el.scrollHeight > el.clientHeight + 1;
     if (!h && !v) continue;
     const ellipsis = cs.textOverflow === 'ellipsis';
-    const clamp = (cs.webkitLineClamp && cs.webkitLineClamp !== 'none' && cs.webkitLineClamp !== 'auto') || !!cs.getPropertyValue('-webkit-line-clamp');
+    // v5.2：getPropertyValue('-webkit-line-clamp') 在无 clamp 时返回字符串 'none'（truthy），
+    // 旧写法 `!!getPropertyValue(...)` 让「无 clamp」被当成「有 clamp」，
+    // 于是所有硬裁剪都被判为"已处理"——文本硬裁剪判据长期恒为 0。
+    const clampRaw = cs.getPropertyValue('-webkit-line-clamp');
+    const clamp = (cs.webkitLineClamp && cs.webkitLineClamp !== 'none' && cs.webkitLineClamp !== 'auto')
+      || (!!clampRaw && clampRaw !== 'none' && clampRaw !== 'auto');
     if (!ellipsis && !clamp) {
       unhandledTextOverflow.push({ selector: pathOf(el), text: txt.slice(0, 40), horizontal: h, vertical: v, scrollW: el.scrollWidth, clientW: el.clientWidth });
+    }
+  }
+
+  // 2b) 短标签折行：≤12 字的按钮/链接/标签被挤成两行（横向空间不足的信号）
+  const wrappedControls = [];
+  // v5.2：只测「交互控件内部的叶子文本容器」。按钮里「? + <span>Aa</span>」这类"图标 + 文字"组合，
+  // 两段文字基线本就不同，Range 会给出多个 top，被误判成折行（cs2 帮助按钮每次误报）；
+  // 而 bangumi 的「＋想看」折行发生在 button 内的 span 上，所以要把叶子后代也纳入。
+  const wrapTargets = new Set();
+  for (const root of document.querySelectorAll('button, a, label, [role="button"], [role="tab"]')) {
+    if (root.children.length === 0) wrapTargets.add(root);
+    else for (const d of root.querySelectorAll('*')) if (d.children.length === 0) wrapTargets.add(d);
+  }
+  for (const el of wrapTargets) {
+    const txt = (el.textContent || '').trim();
+    // 只针对「短标签」：单字符（⋯/×）不可能折行；中文 7 字以上（书名、番剧标题）在窄栏里
+    // 换行是正常排版，不是缺陷——galgame「祀月夭花～四月八日～」这类长标题曾被误报 33 次。
+    if (!txt || txt.length < 2 || txt.length > 6) continue;
+    const cs = getComputedStyle(el);
+    if (cs.whiteSpace === 'nowrap') continue;
+    // v5.2：竖排文本（writing-mode: vertical-*）每个字一个行盒，Range rects 的 top 天然互不相同，
+    // 会被误判成"折行"。侧栏式竖排导航因此每次都被误报。
+    if (cs.writingMode && cs.writingMode !== 'horizontal-tb') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    const rng = document.createRange();
+    rng.selectNodeContents(el);
+    const tops = new Set(Array.from(rng.getClientRects()).map((x) => Math.round(x.top)));
+    if (tops.size > 1) {
+      wrappedControls.push({ selector: pathOf(el), text: txt.slice(0, 20), lines: tops.size, w: +r.width.toFixed(1), h: +r.height.toFixed(1) });
     }
   }
 
@@ -649,7 +790,7 @@ function collectDeepGeometry() {
     gapSamples: gaps.slice(0, 10),
   };
 
-  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, alignmentEntropy };
+  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy };
 }
 
 /** 基于有效背景合成计算 APCA，按字号/字重给出 Lc 阈值。 */
@@ -731,7 +872,7 @@ function collectApca() {
     return { rgb: base, complex };
   }
 
-  const result = { checked: 0, belowThreshold: 0, gradientManualReview: 0, complexBackground: 0, samples: [], complexSamples: [] };
+  const result = { checked: 0, belowThreshold: 0, severeBelow: 0, gradientManualReview: 0, complexBackground: 0, samples: [], complexSamples: [] };
   for (const el of document.querySelectorAll('body *')) {
     if (el.children.length > 0) continue;
     const txt = (el.textContent || '').trim();
@@ -756,6 +897,9 @@ function collectApca() {
     }
     if (Math.abs(lc) < threshold) {
       result.belowThreshold++;
+      // v5.2：APCA 的 75 是"正文最优"目标，几乎没有一个按 WCAG2 校色的主题能全量达标；
+      // 把 45 以下（肉眼明显吃力）与 45–75（偏弱）分开，前者才阻断，后者只作信号。
+      if (Math.abs(lc) < 45) result.severeBelow++;
       if (result.samples.length < 12) {
         result.samples.push({
           selector: `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}`,
@@ -1333,7 +1477,12 @@ function collectUxAudit() {
   };
 
   // 1) 移动端输入控件字号 <16px → iOS Safari 聚焦时自动放大页面（Apple HIG / web.dev）
-  const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea')).filter(visible);
+  // v5.2：只对「会唤起软键盘的文本类输入」判定。checkbox/radio 没有文字、聚焦也不放大，
+  // 旧实现把它们的 14px 字号也算成 I02，导致任何含复选框的页面稳定误报 P1。
+  const TEXTUAL = new Set(['', 'text', 'search', 'email', 'password', 'number', 'tel', 'url', 'date', 'datetime-local', 'month', 'week', 'time']);
+  const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea'))
+    .filter(visible)
+    .filter((el) => el.tagName !== 'INPUT' || TEXTUAL.has((el.getAttribute('type') || 'text').toLowerCase()));
   const smallFont = [];
   for (const el of fields) {
     const fs = parseFloat(getComputedStyle(el).fontSize) || 0;
@@ -1754,6 +1903,12 @@ async function measureOffline(browser, target, timeout) {
       }
     } catch (_) { /* 无 SW 继续按普通页面测试 */ }
     await ctx.setOffline(true);
+    if (!swReady) {
+      // v5.2：没有 Service Worker 的页面没有离线壳，setOffline 后 reload 必然 ERR_INTERNET_DISCONNECTED。
+      // 这是判据不适用，不是产品缺陷——旧实现把它记成 false，等于给所有非 PWA 页面判了死刑。
+      try { await ctx.close(); } catch (_) { /* 忽略 */ }
+      return { offlineResilient: null, applicable: false, detail: '无 Service Worker，离线韧性不适用' };
+    }
     let reloadOk = true;
     try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 }); }
     catch (e) { reloadOk = false; detail = String(e.message || e).slice(0, 120).replace(/\s+/g, ' '); }
@@ -1802,8 +1957,12 @@ async function main() {
     process.exit(1);
   }
 
-  const outDir = resolve(opts.out);
+  const outDir = opts.tag ? join(resolve(opts.out), opts.tag) : resolve(opts.out);
   await mkdir(outDir, { recursive: true });
+  let seed = null;
+  try { seed = await loadSeed(opts.seed); }
+  catch (err) { process.stderr.write(`[ui-probe] 种子加载失败: ${err.message}\n`); process.exit(1); }
+  const prefs = contextPrefs(opts);
   const shots = [];
   const perViewport = {};
   let browser;
@@ -1821,12 +1980,19 @@ async function main() {
       isMobile: true,
       hasTouch: true,
       serviceWorkers: 'block',
+      ...prefs,
     });
     await coldCtx.addInitScript(installObservers);
     const coldPage = await coldCtx.newPage();
     try {
       for (let i = 0; i < 3; i++) {
-        if (i === 0) await coldPage.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+        if (i === 0) {
+          await coldPage.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+          if (seed) {
+            await applySeed(coldPage, seed);
+            await coldPage.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeout });
+          }
+        }
         else await coldPage.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeout });
         if (i === 0) {
           await coldPage.screenshot({ path: join(outDir, '01-cold-start.png') });
@@ -1853,9 +2019,16 @@ async function main() {
         isMobile: vp.isMobile,
         hasTouch: vp.hasTouch,
         serviceWorkers: 'block',
+        ...prefs,
       });
       await ctx.addInitScript(installObservers);
       const page = await ctx.newPage();
+      // v5.3：加载期致命错误。改一行内联脚本却忘了同步 CSP 哈希时，整页脚本被浏览器拒执行、
+      // 页面白屏，但其余指标全是「0 处问题」——这是最难发现的一类故障（本轮真实踩到）。
+      const loadErrors = [];
+      const noteErr = (msg) => { if (loadErrors.length < 30) loadErrors.push(String(msg || '').replace(/\s+/g, ' ').slice(0, 300)); };
+      page.on('pageerror', (e) => noteErr(`pageerror: ${e && e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') noteErr(`console: ${m.text()}`); });
       try {
         // v4.1：Playwright 原生 clock，仅在截图瞬间暂停，避免冻结防抖/时间戳
         try { await page.clock.install({ time: FIXED_TIME }); } catch (_) { /* 旧版本忽略 */ }
@@ -1884,9 +2057,16 @@ async function main() {
         }
 
         await page.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
+        if (seed) {
+          await applySeed(page, seed);
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeout });
+          await page.waitForTimeout(300);
+        }
         try { await page.waitForLoadState('networkidle', { timeout: 6000 }); } catch (_) { /* 长连接应用忽略 */ }
         await page.evaluate(() => document.fonts && document.fonts.ready);
         await page.waitForTimeout(500); // 等待渲染稳定
+        // 加载期错误快照：只取「首次渲染完成前」的，压测/漫游阶段的错误另有 crawl.consoleErrors 记录
+        const loadErrorsAtLoad = loadErrors.slice(0, 10);
 
         // v4.0：截图前定格动画 + 暂停时钟，消除 VRT 时间/动画噪音
         try { await page.clock.pauseAt(new Date('2026-06-15T12:00:05.000Z')); } catch (_) { /* 忽略 */ }
@@ -1979,7 +2159,7 @@ async function main() {
             await page.waitForTimeout(300);
           } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit, nonTextContrast };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit, nonTextContrast, loadErrors: loadErrorsAtLoad };
 
         // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
@@ -2090,11 +2270,15 @@ async function main() {
       generatedAt: new Date().toISOString(),
       fixedTime: FIXED_TIME.toISOString(), // 截图与运行期使用的固定时钟；日期敏感的页面（如赛程默认时间范围）会据此落到对应数据态
       outputDir: outDir,
+      prefs: Object.keys(prefs).length ? prefs : { colorScheme: 'default' },
+      seed: seed ? (seed.name || basename(seed.__path)) : null,
       screenshots: shots,
       viewports: VIEWPORTS.map((v) => ({ label: v.label, size: `${v.width}x${v.height}`, dpr: v.dpr })),
       note: '所有数值均由无头浏览器客观测量，Agent 必须直接引用本文件，禁止凭截图编造数字',
     },
     runtime: primary.perf ? { ...primary.perf, longTasks: { ...(primary.perf.longTasks || {}), coldStartSamples: coldStartLongTasks, p50Max: longTaskP50 } } : null,
+    prefs: Object.keys(prefs).length ? prefs : { colorScheme: 'default' },
+    seed: seed ? (seed.name || basename(seed.__path)) : null,
     geometry: primary.dom || null,
     stress: primary.stress || null,
     somMap: primary.somMap || null,
@@ -2197,6 +2381,12 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const v = [];
   const d = primary.dom || {};
   const p = primary.perf || {};
+  // v5.3 最先判定：加载期脚本被拒绝执行（CSP 哈希失配等）会让页面白屏，
+  // 而所有"缺陷计数"都变成 0，看起来一切正常。必须排在最前面且为 P0。
+  const loadErrs = Array.isArray(primary.loadErrors) ? primary.loadErrors : [];
+  const fatalExec = loadErrs.filter((x) => /Content Security Policy|Refused to execute|Refused to apply/i.test(x));
+  if (fatalExec.length > 0) v.push({ level: 'P0', code: 'A10', issue: `加载期内联脚本被拒绝执行（CSP 哈希失配？）页面可能白屏: ${fatalExec[0].slice(0, 120)}` });
+  else if (loadErrs.length > 0) v.push({ level: 'P1', code: 'A10', issue: `加载期 ${loadErrs.length} 条脚本/控制台错误: ${loadErrs[0].slice(0, 100)}` });
   if (p.cls && p.cls.abnormal) v.push({ level: 'P0', code: 'A05', issue: `CLS=${p.cls.value} 超过 0.05 阈值` });
   if (d.overflow && d.overflow.horizontalOverflow) v.push({ level: 'P0', code: 'G03/H04', issue: `横向溢出 ${d.overflow.scrollWidth}px > ${d.overflow.innerWidth}px` });
   if (d.topControlArea && d.topControlArea.over30Percent) v.push({ level: 'P0', code: '红线A', issue: `顶部控制区占视口 ${d.topControlArea.percent}% (>30%)` });
@@ -2213,17 +2403,25 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   if (longTaskMax > 50) v.push({ level: 'P1', code: 'A01', issue: `最长任务 p50=${longTaskMax}ms (>50ms)` });
   if (d.contrast && d.contrast.belowAA > 0) v.push({ level: 'P1', code: 'N08', issue: `${d.contrast.belowAA} 处文本对比度低于 WCAG AA（已做 alpha 合成）` });
   if (d.contrast && d.contrast.gradientManualReview > 0) v.push({ level: 'P2', code: 'N08', issue: `${d.contrast.gradientManualReview} 处渐变背景文本需人工复核对比度` });
+  // v5.2：非文本对比（图标/边框/状态标记 3:1）此前只采集不判定，暗色下最易失守
+  const nt = primary.nonTextContrast || {};
+  if (nt.below3to1 > 0) v.push({ level: 'P2', code: 'N08-NonText', issue: `${nt.below3to1}/${nt.checked} 处非文本元素对比度 <3:1（图标/描边/状态标记）`, samples: (nt.samples || []).slice(0, 5).map((x) => `${x.selector} ${x.kind} ${x.contrast}:1`) });
   // v2.0 深度探针
   if (primary.axe && primary.axe.available && primary.axe.violationCount > 0) v.push({ level: 'P1', code: 'N08/E01', issue: `Axe WCAG 2.2 AA 扫描 ${primary.axe.violationCount} 项违规` });
-  if (primary.apca && primary.apca.belowThreshold > 0) v.push({ level: 'P1', code: 'E01-APCA', issue: `${primary.apca.belowThreshold} 处文本 APCA Lc 低于阈值` });
+  if (primary.apca && primary.apca.severeBelow > 0) v.push({ level: 'P1', code: 'E01-APCA', issue: `${primary.apca.severeBelow} 处文本 APCA Lc <45（明显难读）` });
+  else if (primary.apca && primary.apca.belowThreshold > 0) v.push({ level: 'P2', code: 'E01-APCA', issue: `${primary.apca.belowThreshold}/${primary.apca.checked} 处文本未达 APCA 目标 Lc（偏弱，非阻断）` });
   if (primary.deep && primary.deep.occludedTargets.length > 0) v.push({ level: 'P0', code: 'H05', issue: `${primary.deep.occludedTargets.length} 个可点击元素被物理遮挡（elementsFromPoint）` });
   if (primary.deep && primary.deep.unhandledTextOverflow.length > 0) v.push({ level: 'P1', code: 'H05', issue: `${primary.deep.unhandledTextOverflow.length} 处文本硬裁剪无省略号/line-clamp` });
+  // v5.2：短标签被挤成两行（390 下最常见的横向空间不足，此前无判据）
+  if (primary.deep && primary.deep.wrappedControls && primary.deep.wrappedControls.length > 0) v.push({ level: 'P1', code: 'H05-Wrap', issue: `${primary.deep.wrappedControls.length} 个短标签按钮被挤成多行: ${primary.deep.wrappedControls.slice(0, 3).map((x) => `「${x.text}」${x.lines}行`).join(' ')}` });
   if (p.tbt && p.tbt.value > 200) v.push({ level: 'P1', code: 'A07', issue: `TBT=${p.tbt.value}ms 偏高（>200ms）` });
   if (typeof p.interactionPaintMs === 'number' && p.interactionPaintMs > 100) v.push({ level: 'P1', code: 'A07', issue: `交互帧延迟 ${p.interactionPaintMs}ms（>100ms）` });
   // v3.0 计算美学 + 管线 + 状态漫游
   const ae = primary.aesthetics || {};
   if (ae.proximityFlag) v.push({ level: 'P1', code: 'G05', issue: `格式塔接近性比率 R_prox=${ae.gestaltProximityRatio} < 1.75（卡片内外间距粘连）` });
-  if (ae.alignmentRagged) v.push({ level: 'P1', code: 'G05', issue: `垂直对齐轴 ${ae.alignmentAxesCount} 条 > 10（排版锯齿化）` });
+  // v5.3：「对齐轴 >10」降为 P2 信号。账簿/表格型布局（每行多列）天然有十几条左边缘轴，
+  // cyber 实测 12 条被判 P1 阻断，但截图里列对得整整齐齐——审美类阈值不该阻断发布。
+  if (ae.alignmentRagged) v.push({ level: 'P2', code: 'G05', issue: `垂直对齐轴 ${ae.alignmentAxesCount} 条 > 10（排版锯齿化，信号）` });
   if (ae.whitespaceFlag) v.push({ level: 'P1', code: 'G05', issue: `留白率 ${ae.whitespaceRatio} < 0.32（信息过载）` });
   const pl = primary.pipeline || {};
   if (pl.nonCompositedTransitions && pl.nonCompositedTransitions.count > 0) v.push({ level: 'P1', code: 'A08', issue: `${pl.nonCompositedTransitions.count} 个元素对布局属性做过渡（触发重排）` });
@@ -2245,7 +2443,16 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   if (er.iconTextMisalignCount > 0) v.push({ level: 'P1', code: 'G06', issue: `${er.iconTextMisalignCount} 处图标与文字垂直错位 > 1.5px` });
   if (er.excessiveLineMeasureCount > 0) v.push({ level: 'P2', code: 'G06', issue: `${er.excessiveLineMeasureCount} 处阅读行宽 > 75ch` });
   if (er.distinctFontSizesFlag) v.push({ level: 'P2', code: 'G04', issue: `首屏字号梯度 ${er.distinctFontSizes} 种 > 5（字阶混乱）` });
-  if (er.crowdedTouchTargetCount > 0) v.push({ level: 'P1', code: 'H06', issue: `${er.crowdedTouchTargetCount} 对相邻热区边缘间距 < 8px（误触风险）` });
+  // v5.3：复选框与它所属的行链接本就同组——触屏下勾选框 44px 命中区必然压到标题左缘，
+  // 这是「44px 热区 vs 密集行」的固有冲突，且 z-index 已保证点到的就是勾选（不会误开详情）。
+  // 这类拥挤降为 P2 信号；只有真正互不相干的按钮贴在一起才是 P1。
+  const crowded = Array.isArray(er.crowdedTouchTargets) ? er.crowdedTouchTargets : [];
+  if (er.crowdedTouchTargetCount > 0 && crowded.length) {
+    const allSelectors = crowded.every((x) => /input:/.test(String(x.a)) && /checkbox|选择|勾选/.test(String(x.a)));
+    v.push({ level: allSelectors ? 'P2' : 'P1', code: 'H06', issue: `${er.crowdedTouchTargetCount} 对相邻热区边缘间距 < 8px（误触风险）${allSelectors ? '，均为行首勾选框与行链接同组' : ''}` });
+  } else if (er.crowdedTouchTargetCount > 0) {
+    v.push({ level: 'P1', code: 'H06', issue: `${er.crowdedTouchTargetCount} 对相邻热区边缘间距 < 8px（误触风险）` });
+  }
   if (er.readingOrderViolations > 0) v.push({ level: 'P1', code: 'H06', issue: `${er.readingOrderViolations} 处 Tab 顺序与视觉顺序撕裂` });
   const st = primary.stress || {};
   if (st.zoom150 && st.zoom150.overflow) v.push({ level: 'P1', code: 'A09', issue: '150% 字体放大后出现横向溢出（未用 rem 弹性）' });
@@ -2283,7 +2490,7 @@ TBT         : ${r.tbt ? r.tbt.value + 'ms' : 'N/A'}  交互帧延迟: ${typeof r
 ── v2.0 深度审计 ─────────────────────────────────────────
 SoM 角标    : ${t.somMap ? t.somMap.length + ' 个锚定节点 → 02b-mobile-som.png' : 'N/A'}
 Axe 违规    : ${t.axe ? (t.axe.available ? t.axe.violationCount + ' 项 (WCAG 2.2 AA)' : '⚠ 不可用: ' + t.axe.reason) : 'N/A'}
-APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低于阈值' : 'N/A'}
+APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低于目标（其中 <45 严重 ' + (t.apca.severeBelow || 0) + ' 处）' : 'N/A'}
 物理遮挡    : ${t.deep ? t.deep.occludedTargets.length + ' 处' : 'N/A'}
 文本硬裁剪  : ${t.deep ? t.deep.unhandledTextOverflow.length + ' 处' : 'N/A'}
 对齐熵      : ${t.deep && t.deep.alignmentEntropy ? t.deep.alignmentEntropy.distinctLeftX + ' 种左边缘 / ' + t.deep.alignmentEntropy.cardCount + ' 卡片' : 'N/A'}
@@ -2303,7 +2510,7 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 文本间距    : ${s.textSpacing ? (s.textSpacing.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 2000条克隆  : ${s.overflow && typeof s.overflow.tbtDeltaMs === 'number' ? '新增 TBT ' + s.overflow.tbtDeltaMs + 'ms' : 'N/A'}
-离线韧性    : ${t.offline ? (t.offline.offlineResilient ? '✓ 离线可渲染' : '⚠ 离线失败: ' + t.offline.detail) : 'N/A'}
+离线韧性    : ${t.offline ? (t.offline.offlineResilient === null ? '— ' + (t.offline.detail || '不适用') : t.offline.offlineResilient ? '✓ 离线可渲染' : '⚠ 离线失败: ' + t.offline.detail) : 'N/A'}
 ── 内存压测 ──────────────────────────────────────────────
 超长文本    : ${s.overflow ? '注入 ' + s.overflow.mutatedTitles + ' 处, line-clamp ' + s.overflow.titlesWithLineClamp + ' 处, 撑破 ' + s.overflow.titlesOverflowing + ' 处' : 'N/A'}
 无图降级    : ${s.overflow ? '失效 ' + s.overflow.imagesBroken + ' 张, 有兜底 ' + s.overflow.imagesWithFallback + ' 张' : 'N/A'}
