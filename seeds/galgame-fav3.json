@@ -1,0 +1,5 @@
+{
+  "name": "galgame-fav3",
+  "note": "3 条收藏（已通关/在玩/想玩），覆盖「已加入」状态名入口与状态色在真实数据下的对比",
+  "js": "async () => { const ids = [...document.querySelectorAll('[data-id]')].map((e) => e.dataset.id); const st = ['done', 'doing', 'want']; const m = {}; ids.slice(0, 3).forEach((id, i) => { m[id] = { s: st[i], t: Date.now() - 864e5 * (i + 1), u: Date.now() - 36e5 * i }; }); localStorage.setItem('yuc_gl_mine_v1', JSON.stringify(m)); }"
+}

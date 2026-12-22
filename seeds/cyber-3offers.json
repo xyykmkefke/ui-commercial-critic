@@ -1,0 +1,75 @@
+{
+  "name": "cyber-3offers",
+  "note": "直接写 Dexie 库（应用已建 v2 后再写），3 条不同状态：已领取余额、待领取试用、已软删（deletedAt）",
+  "indexedDB": [
+    {
+      "db": "cyber-egg-memo",
+      "stores": [
+        {
+          "name": "offers",
+          "keyPath": "id",
+          "rows": [
+            {
+              "id": "seed-openai-1",
+              "provider": "openai",
+              "providerLabel": "OpenAI",
+              "title": "学生额度 $50",
+              "assetType": "balance",
+              "eligibility": ["student"],
+              "grants": [{ "unit": "usd", "amount": 50, "remaining": 32.5, "scope": "total" }],
+              "quantity": { "total": 50, "used": 17.5 },
+              "acquisition": { "mode": "apply" },
+              "access": { "channels": ["web"], "apiCompat": "none", "credential": "account" },
+              "status": "claimed",
+              "claimedAt": "2026-05-01T00:00:00.000Z",
+              "tags": ["学生"],
+              "priority": 1,
+              "createdAt": "2026-05-01T00:00:00.000Z",
+              "updatedAt": "2026-06-01T00:00:00.000Z",
+              "rev": 1,
+              "clientId": "seed"
+            },
+            {
+              "id": "seed-claude-2",
+              "provider": "anthropic",
+              "providerLabel": "Anthropic",
+              "title": "Claude 试用额度",
+              "assetType": "token_quota",
+              "eligibility": ["general"],
+              "grants": [{ "unit": "tokens", "amount": 200000, "remaining": 200000, "reset": { "cycle": "monthly" } }],
+              "acquisition": { "mode": "auto", "cadence": "monthly" },
+              "usageDeadline": "2026-07-01T00:00:00.000Z",
+              "access": { "channels": ["api", "client"], "apiCompat": "anthropic", "credential": "api_key" },
+              "status": "unclaimed",
+              "tags": ["API"],
+              "priority": 2,
+              "createdAt": "2026-06-10T00:00:00.000Z",
+              "updatedAt": "2026-06-10T00:00:00.000Z",
+              "rev": 1,
+              "clientId": "seed"
+            },
+            {
+              "id": "seed-gemini-3",
+              "provider": "google",
+              "providerLabel": "Google",
+              "title": "Gemini 免费层（已删）",
+              "assetType": "rate_limit",
+              "eligibility": ["general"],
+              "grants": [{ "unit": "requests", "amount": 1500, "reset": { "cycle": "daily" } }],
+              "acquisition": { "mode": "none" },
+              "access": { "channels": ["api"], "apiCompat": "gemini", "credential": "api_key" },
+              "status": "invalid",
+              "tags": [],
+              "priority": 0,
+              "createdAt": "2026-04-01T00:00:00.000Z",
+              "updatedAt": "2026-05-20T00:00:00.000Z",
+              "deletedAt": "2026-05-20T00:00:00.000Z",
+              "rev": 2,
+              "clientId": "seed"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
