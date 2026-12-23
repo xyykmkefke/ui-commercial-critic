@@ -2145,9 +2145,14 @@ async function measureFocusReturn(page, opts = {}) {
         const SEL = '[role="dialog"], dialog[open], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="drawer"], [class*="sheet"]';
         const out = [];
         for (const el of document.querySelectorAll(SEL)) {
+          // 排除页面根节点：galgame 的滚动锁给 body 挂了 sheet-open 类，
+          // [class*="sheet"] 会命中 body 本身，高度等于整页（实测 44112px）→ 假报"浮层越界"。
+          if (el === document.body || el === document.documentElement) continue;
           if (!vis(el)) continue;
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
+          // 注意：不能按「高度超过视口」来排除 —— ln 的真实缺陷就是面板 824px vs 视口 650。
+          // 只排除页面根节点即可（body 的高度就是整页，几十万像素）。
           if (r.bottom <= vh + 1) continue;
           out.push({
             selector: (el.id ? '#' + el.id : String(el.className || el.tagName).slice(0, 24)),
