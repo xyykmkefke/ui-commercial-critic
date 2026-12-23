@@ -2110,6 +2110,36 @@ async function measureFocusReturn(page, opts = {}) {
         return { kind: 'none' };
       });
 
+      // v5.6：浮层本体是否越界。ln 的关闭按钮点不到，根因是面板 max-height 用了 100vh
+      // （真机 844，可见 650），面板底部到 834，内部滚到底仍有 162px 在屏幕外。
+      // 这条必须在「浮层打开态」量 —— 首页默认态的 verticalReach 看不到它。
+      out.modalBox = await page.evaluate(() => {
+        const vv = window.visualViewport;
+        const vh = vv ? vv.height : window.innerHeight;
+        const vis = (el) => {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 10 && r.height > 10;
+        };
+        const SEL = '[role="dialog"], dialog[open], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="drawer"], [class*="sheet"]';
+        const out = [];
+        for (const el of document.querySelectorAll(SEL)) {
+          if (!vis(el)) continue;
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          if (r.bottom <= vh + 1) continue;
+          out.push({
+            selector: (el.id ? '#' + el.id : String(el.className || el.tagName).slice(0, 24)),
+            bottom: +r.bottom.toFixed(1),
+            viewportH: +vh.toFixed(1),
+            overflowPx: +(r.bottom - vh).toFixed(1),
+            scrollable: /(auto|scroll)/.test(cs.overflowY),
+          });
+        }
+        return out;
+      });
+
       await page.keyboard.press('Escape');
       await page.waitForTimeout(closeWait);
       let stillOpen = (await overlayState()).count > base.count;
@@ -3135,6 +3165,15 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const fr = primary.focusReturn || {};
   if (fr.applicable && fr.returned === false) {
     v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
+  // v5.6：浮层本体越界（只在浮层打开态可测）—— 面板底部超出可视区，底部按钮永远够不着
+  if (Array.isArray(fr.modalBox) && fr.modalBox.length > 0) {
+    const worst = fr.modalBox.slice().sort((a, b) => b.overflowPx - a.overflowPx)[0];
+    v.push({
+      level: 'P1', code: 'N04-ModalBox',
+      issue: `浮层「${worst.selector}」底部超出可视区 ${worst.overflowPx}px（面板 ${worst.bottom}px / 可视 ${worst.viewportH}px）—— 底部按钮点不到`,
+      samples: fr.modalBox.slice(0, 3).map((x) => `${x.selector} 超出 ${x.overflowPx}px`),
+    });
   }
   // v5.6：mask / clip-path 风险信号（见 collectDeepGeometry 里的说明：几何判据检测不到）
   if (primary.deep && primary.deep.maskRisk && primary.deep.maskRisk.length > 0) {
