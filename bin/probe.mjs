@@ -77,7 +77,7 @@ async function startStaticServer(localPath) {
   return { url, close: () => new Promise((r) => server.close(r)) };
 }
 
-const VIEWPORTS = [
+let VIEWPORTS = [
   { key: '02-mobile-390', label: 'mobile-390', width: 390, height: 844, dpr: 2, isMobile: true, hasTouch: true },
   { key: '03-narrow-320', label: 'narrow-320', width: 320, height: 568, dpr: 2, isMobile: true, hasTouch: true },
   { key: '04-desktop-1440', label: 'desktop-1440', width: 1440, height: 900, dpr: 1, isMobile: false, hasTouch: false },
@@ -109,6 +109,7 @@ function printHelp() {
   --forced-colors <v>    模拟高对比度模式：active | none
   --seed <file.json>     状态种子：先写入 localStorage/indexedDB/js 再 reload（真实业务态）
   --tag <name>           输出子目录名与报告标签，用于多组合并行取证（如 dark-seeded）
+  --vh <px>              覆盖 390 视口的高度，模拟地址栏展开后的真实可视高度（建议 650/700）
   --cpu-throttle <n>     真实设备 CPU 降速倍率（如 4 ≈ 中端安卓）；经 CDP 施加于冷启动与全部视口
   --network <profile>    网络节流：slow4g | fast4g | 3g；经 CDP 施加于冷启动与全部视口
                          节流会放大超时，请同时传更大的 --timeout（如 60000）
@@ -157,6 +158,7 @@ function parseArgs(argv) {
     else if (a === '--forced-colors') opts.forcedColors = argv[++i];
     else if (a === '--seed') opts.seed = argv[++i];
     else if (a === '--tag') opts.tag = argv[++i];
+    else if (a === '--vh') opts.vh = Number(argv[++i]);
     else if (a.startsWith('-')) throw new Error(`未知选项: ${a}`);
     else if (!opts.url) opts.url = a;
   }
@@ -838,7 +840,55 @@ function collectDeepGeometry() {
     gapSamples: gaps.slice(0, 10),
   };
 
-  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy };
+  // v5.5：纵向可达性。此前整份探针只有横向溢出判据 —— 「按钮在可视区外点不到」这一行指标
+  // 根本不存在，所以真机上沉到地址栏/手势条后面的按钮永远是「未检出」。
+  // vvh 取 visualViewport.height（真机 = 视口 - 地址栏 - 工具栏 - 手势条），比 CSS 的 844 小 100px 上下。
+  const vvh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const fixedOffscreen = [];
+  const clippedOffscreen = [];
+  const chainHasFixed = (el) => {
+    let p = el;
+    while (p && p !== document.documentElement) {
+      if (getComputedStyle(p).position === 'fixed') return true;
+      p = p.parentElement;
+    }
+    return false;
+  };
+  for (const el of document.querySelectorAll('button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])')) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) continue;
+    if (r.bottom <= vvh + 1) continue;
+    const item = {
+      selector: pathOf(el),
+      text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 20),
+      top: +r.top.toFixed(1),
+      bottom: +r.bottom.toFixed(1),
+      viewportH: +vvh.toFixed(1),
+      overflowPx: +(r.bottom - vvh).toFixed(1),
+    };
+    if (chainHasFixed(el)) {
+      // 钉在视口上的元素滚不走 —— 底部被裁掉多少，就有多少点击区永远够不着
+      if (r.top < vvh) fixedOffscreen.push(item);
+    } else {
+      // 流内元素：只要页面能把它滚进视口就可达。只有「页面总高都到不了它底部」
+      // 且没有任何可滚祖先，才是被 overflow 容器裁掉、真的够不着。
+      // 用这个口径，首屏下方（滚一下就看到）的卡片不会被误判成缺陷。
+      const doc = document.documentElement;
+      const pageCovers = doc.scrollHeight >= Math.round(r.bottom) + Math.round(doc.scrollTop) - 2;
+      let scrollableAncestor = false;
+      let p = el.parentElement;
+      while (p && p !== doc) {
+        const pcs = getComputedStyle(p);
+        if (/(auto|scroll)/.test(pcs.overflowY) && p.scrollHeight > p.clientHeight + 1) { scrollableAncestor = true; break; }
+        p = p.parentElement;
+      }
+      if (!pageCovers && !scrollableAncestor) clippedOffscreen.push(item);
+    }
+  }
+
+  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy, verticalReach: { viewportH: +vvh.toFixed(1), fixedOffscreen, clippedOffscreen } };
 }
 
 /** 基于有效背景合成计算 APCA，按字号/字重给出 Lc 阈值。 */
@@ -1915,7 +1965,7 @@ function collectA11yLive(opts) {
  * applicable=false 的场景一律不判缺陷：找不到触发器、点击后没浮层、Esc 关不掉浮层（后者另由 crawl 判）。
  */
 async function measureFocusReturn(page, opts = {}) {
-  const out = { applicable: false, trigger: null, returned: null, activeAfter: null, reason: null };
+  const out = { applicable: false, trigger: null, returned: null, activeAfter: null, reason: null, exitPath: null };
   const openWait = opts.cpuThrottle ? 500 : 300;
   const closeWait = opts.cpuThrottle ? 450 : 250;
   const DESTRUCTIVE = /删除|清空|重置|注销|退出|delete|clear|reset|remove|logout|submit/i;
@@ -1982,6 +2032,49 @@ async function measureFocusReturn(page, opts = {}) {
         try { await page.keyboard.press('Escape'); } catch (_) { /* 忽略 */ }
         continue;
       }
+
+      // v5.5：闭合路径。真机没有 Esc —— 只靠键盘能关的浮层，在手机上等于关不掉。
+      // 判据：浮层内是否有点得到的关闭控件，或一张大到能点中的遮罩。两者都没有 → N03-NoExit。
+      out.exitPath = await page.evaluate(() => {
+        const vis = (el) => {
+          if (!el || el.closest('[hidden], [inert]')) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 4 && r.height > 4;
+        };
+        const SEL = '[role="dialog"], dialog[open], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="overlay"], [class*="drawer"], [class*="sheet"]';
+        // 只有「覆盖式」浮层才需要独立的退出控件：内联折叠面板（点同一个 toggle 就能收起）
+        // 不需要 × 按钮，否则会把正常的折叠筛选误判成「无退出按钮」。
+        const isOverlay = (el) => {
+          const cs = getComputedStyle(el);
+          if (cs.position === 'fixed' || cs.position === 'absolute') return true;
+          if (el.getAttribute('aria-modal') === 'true') return true;
+          const par = el.parentElement;
+          return !!(par && par.querySelector('[class*="mask"], [class*="backdrop"], [class*="scrim"]'));
+        };
+        const roots = Array.from(document.querySelectorAll(SEL)).filter(vis).filter(isOverlay);
+        if (!roots.length) return { kind: 'inline' };
+        for (const root of roots) {
+          for (const btn of root.querySelectorAll('button, [role="button"], a[href], [aria-label]')) {
+            if (!vis(btn)) continue;
+            const t = (btn.textContent || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+            if (!t || t.length > 12) continue;
+            if (/^(关闭|取消|收起|返回|完成|close|cancel|done|back|×|✕|x)$/i.test(t) || /关闭|收起|close/i.test(t)) {
+              return { kind: 'button', label: t.slice(0, 12) };
+            }
+          }
+        }
+        const vv = window.visualViewport;
+        const vw = vv ? vv.width : window.innerWidth;
+        const vh = vv ? vv.height : window.innerHeight;
+        for (const el of document.querySelectorAll('[class*="mask"], [class*="overlay"], [class*="backdrop"], [class*="scrim"], [data-mask]')) {
+          if (!vis(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width * r.height >= vw * vh * 0.3) return { kind: 'mask', label: String(el.className || 'mask').slice(0, 20) };
+        }
+        return { kind: 'none' };
+      });
 
       await page.keyboard.press('Escape');
       await page.waitForTimeout(closeWait);
@@ -2474,6 +2567,10 @@ async function main() {
   let seed = null;
   try { seed = await loadSeed(opts.seed); }
   catch (err) { process.stderr.write(`[ui-probe] 种子加载失败: ${err.message}\n`); process.exit(1); }
+  // v5.5：--vh 模拟「地址栏展开」后的真实可视高度（真机 844 的框实际只有 700 出头）
+  if (opts.vh && Number.isFinite(opts.vh) && opts.vh > 200) {
+    VIEWPORTS = VIEWPORTS.map((v) => (v.isMobile && v.width === 390 ? { ...v, height: opts.vh } : v));
+  }
   const prefs = contextPrefs(opts);
   const shots = [];
   const perViewport = {};
@@ -3003,6 +3100,23 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const fr = primary.focusReturn || {};
   if (fr.applicable && fr.returned === false) {
     v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
+  // v5.5：闭合路径 —— 只能靠 Esc 关的浮层，在触屏设备上等于关不掉
+  if (fr.exitPath && fr.exitPath.kind === 'none') {
+    v.push({ level: 'P1', code: 'N03-NoExit', issue: `浮层（由「${fr.trigger || '?'}」打开）没有可点的关闭控件、也没有可点遮罩，只能靠 Esc —— 触屏上无法退出` });
+  }
+  // v5.5：纵向可达性 —— 钉在视口上的元素底部被裁，滚也滚不到，那段点击区永远够不着
+  const vr = (primary.deep && primary.deep.verticalReach) || null;
+  if (vr && vr.fixedOffscreen && vr.fixedOffscreen.length > 0) {
+    const worst = vr.fixedOffscreen.slice().sort((a, b) => b.overflowPx - a.overflowPx)[0];
+    v.push({
+      level: 'P0', code: 'N04-Offscreen',
+      issue: `${vr.fixedOffscreen.length} 个固定定位控件底部超出可视区（最深 ${worst.overflowPx}px，可视高 ${vr.viewportH}px），真机上点不到`,
+      samples: vr.fixedOffscreen.slice(0, 5).map((x) => `${x.text || x.selector} 超出 ${x.overflowPx}px`),
+    });
+  }
+  if (vr && vr.clippedOffscreen && vr.clippedOffscreen.length > 0) {
+    v.push({ level: 'P1', code: 'N04-Offscreen', issue: `${vr.clippedOffscreen.length} 个控件被裁进不可滚动区域，底部不可达` });
   }
   if (st.textSpacing && st.textSpacing.overflow) v.push({ level: 'P1', code: 'I07', issue: 'WCAG 1.4.12 文本间距放宽后出现横向溢出' });
   if (st.overflow && typeof st.overflow.tbtDeltaMs === 'number' && st.overflow.tbtDeltaMs > 200) v.push({ level: 'P1', code: 'A01/A07', issue: `2000 条克隆压测新增 TBT ${st.overflow.tbtDeltaMs}ms（分批渲染缺失）` });
