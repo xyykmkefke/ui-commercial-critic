@@ -144,7 +144,7 @@ function stateSnapshot() {
  * 在给定 page 上执行无损状态空间漫游。
  * @returns {Promise<object>} { explored, skippedDestructive, states, scrollRestored, consoleErrors }
  */
-export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}) {
+export async function exploreStates(page, { outDir, target, maxClicks = 6, timeout = 30000 } = {}) {
   if (outDir) await mkdir(outDir, { recursive: true });
 
   const consoleErrors = [];
@@ -165,7 +165,7 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
     for (const cand of safe.slice(0, maxClicks)) {
       // 每个候选从基准态出发，保证可复现
       try {
-        await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
         await page.waitForTimeout(250);
       } catch (_) { /* 重载失败则跳过该候选 */ }
 
@@ -190,7 +190,7 @@ export async function exploreStates(page, { outDir, target, maxClicks = 6 } = {}
       const fp = await page.evaluate(domFingerprint);
       if (seen.has(fp)) {
         // 重复状态：仍尝试还原，避免污染后续
-        await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        await page.goto(target, { waitUntil: 'domcontentloaded', timeout }).catch(() => {});
         continue;
       }
       seen.add(fp);

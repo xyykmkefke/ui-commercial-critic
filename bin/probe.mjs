@@ -109,6 +109,9 @@ function printHelp() {
   --forced-colors <v>    模拟高对比度模式：active | none
   --seed <file.json>     状态种子：先写入 localStorage/indexedDB/js 再 reload（真实业务态）
   --tag <name>           输出子目录名与报告标签，用于多组合并行取证（如 dark-seeded）
+  --cpu-throttle <n>     真实设备 CPU 降速倍率（如 4 ≈ 中端安卓）；经 CDP 施加于冷启动与全部视口
+  --network <profile>    网络节流：slow4g | fast4g | 3g；经 CDP 施加于冷启动与全部视口
+                         节流会放大超时，请同时传更大的 --timeout（如 60000）
   --save-baseline         将本次结果存为 .ui-audit/baseline/（含 network.har 录制）
   --verify                重构后验收：存至 after/，对比 baseline 生成 delta.json
   -h, --help              显示本帮助
@@ -130,7 +133,7 @@ function printHelp() {
 }
 
 function parseArgs(argv) {
-  const opts = { out: DEFAULT_OUT, timeout: NAV_TIMEOUT, executable: null, url: null, help: false, version: false, saveBaseline: false, verify: false, colorScheme: null, reducedMotion: null, forcedColors: null, seed: null, tag: null };
+  const opts = { out: DEFAULT_OUT, timeout: NAV_TIMEOUT, executable: null, url: null, help: false, version: false, saveBaseline: false, verify: false, colorScheme: null, reducedMotion: null, forcedColors: null, seed: null, tag: null, cpuThrottle: null, network: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') opts.help = true;
@@ -138,7 +141,15 @@ function parseArgs(argv) {
     else if (a === '-o' || a === '--out') opts.out = argv[++i];
     else if (a === '-t' || a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '-e' || a === '--executable') opts.executable = argv[++i];
-    else if (a === '--save-baseline') opts.saveBaseline = true;
+    else if (a === '--cpu-throttle') {
+      const n = Number(argv[++i]);
+      if (!Number.isFinite(n) || n < 1 || n > 20) throw new Error('--cpu-throttle 需要 1–20 之间的倍率（如 4）');
+      opts.cpuThrottle = n === 1 ? null : n;
+    } else if (a === '--network') {
+      const v = argv[++i];
+      if (!['slow4g', 'fast4g', '3g'].includes(v)) throw new Error(`--network 仅支持 slow4g | fast4g | 3g，收到: ${v}`);
+      opts.network = v;
+    } else if (a === '--save-baseline') opts.saveBaseline = true;
     else if (a === '--verify') opts.verify = true;
     else if (a === '--project-dir') opts.projectDir = argv[++i];
     else if (a === '--color-scheme') opts.colorScheme = argv[++i];
@@ -163,6 +174,43 @@ function contextPrefs(opts) {
   if (opts.reducedMotion) p.reducedMotion = opts.reducedMotion;
   if (opts.forcedColors) p.forcedColors = opts.forcedColors;
   return p;
+}
+
+/**
+ * 真实设备条件（v5.4）：网络档位 → CDP Network.emulateNetworkConditions 参数。
+ * 量级参照 Chrome DevTools 预设，不追求逐字节对齐（吞吐单位为 bytes/s）。
+ */
+const NETWORK_PROFILES = {
+  slow4g: { downloadThroughput: Math.round(400 * 1024 / 8), uploadThroughput: Math.round(400 * 1024 / 8), latency: 400 },
+  fast4g: { downloadThroughput: Math.round(9 * 1024 * 1024 / 8), uploadThroughput: Math.round(1.5 * 1024 * 1024 / 8), latency: 150 },
+  '3g': { downloadThroughput: Math.round(750 * 1024 / 8), uploadThroughput: Math.round(250 * 1024 / 8), latency: 100 },
+};
+
+/**
+ * 在指定 page 上施加 CPU 降速 / 网络节流（CDP）。必须在 goto 之前调用，否则首屏不被节流。
+ * 返回 CDP session（随 page 关闭自动释放）；未施加任何条件时返回 null。
+ */
+async function applyConditions(page, opts) {
+  if (!opts || (!opts.cpuThrottle && !opts.network)) return null;
+  let cdp;
+  try { cdp = await page.context().newCDPSession(page); }
+  catch (err) { process.stderr.write(`[ui-probe] CDP 会话创建失败（节流未生效）: ${err.message}\n`); return null; }
+  try {
+    if (opts.cpuThrottle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: opts.cpuThrottle });
+    if (opts.network) {
+      const p = NETWORK_PROFILES[opts.network];
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: p.latency,
+        downloadThroughput: p.downloadThroughput,
+        uploadThroughput: p.uploadThroughput,
+      });
+    }
+  } catch (err) {
+    process.stderr.write(`[ui-probe] 节流施加失败: ${err.message}\n`);
+  }
+  return cdp;
 }
 
 async function loadSeed(seedPath) {
@@ -1544,6 +1592,325 @@ function collectUxAudit() {
 }
 
 /* ------------------------------------------------------------------ */
+/* v5.4：a11y 实效判据（aria-live 是否真的播报 / 浮层关闭后焦点是否归还）    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * aria-live 实效（WCAG 4.1.3）：不是数 aria-live 节点，而是「筛选后屏幕阅读器到底听到了没」。
+ * 页面内一次性完成：找筛选控件 → 快照 → 触发一次非破坏性筛选 → 等 settle → 再快照 → 还原输入。
+ * 判据：结果集确实变化 且 存在 live 区域 且 live 文本未变 → liveAnnounced=false（缺陷）；
+ *       结果集没变（筛选未生效）→ applicable=false，绝不按缺陷计（防误判）。
+ */
+function collectA11yLive(opts) {
+  const settleMs = Math.max(200, (opts && opts.settleMs) || 400);
+  return new Promise((resolve) => {
+    const LIVE_SEL = '[aria-live], [role="status"], [role="alert"]';
+    const clip = (s, n) => (s || '').trim().replace(/\s+/g, ' ').slice(0, n || 120);
+    const visible = (el) => {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) !== 0;
+    };
+    // 播报区允许 sr-only（clip/1px 对屏幕阅读器可见），只排除真正不渲染的
+    const liveEls = () => Array.from(document.querySelectorAll(LIVE_SEL)).filter((el) => {
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden';
+    });
+    const liveText = () => liveEls().map((el) => (el.textContent || '').trim().replace(/\s+/g, ' ')).join(' | ');
+
+    // 结果集规模：取「同构子元素占比 ≥80% 的最大子容器」的子节点数（与 detectDataState 的启发式一致）
+    // 记住命中的容器元素：筛选后结果可能只剩 1 条（同类容器 ≤1 子节点已不满足同构判定），
+    // 直接重跑启发式会返回 0，把「5→1」误读成「5→0」，因此第二次只在同一容器上数可见子节点。
+    let listEl = null;
+    const visibleKids = (el) => Array.from(el.children).filter((k) => {
+      const cs = getComputedStyle(k);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = k.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    function measureList() {
+      let best = { count: 0, container: null, samples: [] };
+      const cands = document.querySelectorAll('main, [role="list"], [class*="list"], [class*="grid"], [class*="items"], [class*="result"], ul, ol, tbody');
+      for (const el of cands) {
+        const kids = visibleKids(el);
+        if (kids.length < 2) continue;
+        const tags = {};
+        for (const k of kids) tags[k.tagName] = (tags[k.tagName] || 0) + 1;
+        const same = Math.max.apply(null, Object.values(tags));
+        if (same / kids.length < 0.8) continue;
+        if (kids.length > best.count) {
+          best = {
+            count: kids.length,
+            container: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''),
+            samples: kids.slice(0, 8).map((k) => (k.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30)),
+          };
+          listEl = el;
+        }
+      }
+      return best;
+    }
+    // 第二次计数：优先沿用首次命中的容器（只数可见子节点，允许 0/1 条）
+    function countItems() {
+      if (listEl && document.contains(listEl)) return visibleKids(listEl).length;
+      return measureList().count;
+    }
+
+    // 关键词：从现有条目文本里挑「出现次数最少」的汉字（最能真正缩小结果集），无汉字则取最短单词前 3 字符
+    function pickKeyword() {
+      const list = measureList();
+      const texts = list.samples.slice();
+      if (!texts.length) {
+        for (const el of document.querySelectorAll('li, article, [class*="item"], [class*="card"], [class*="row"]')) {
+          if (!visible(el)) continue;
+          const t = (el.textContent || '').trim();
+          if (t) { texts.push(t); if (texts.length >= 5) break; }
+        }
+      }
+      const pool = texts.join(' ');
+      const freq = {};
+      for (const ch of pool) if (/[\u4e00-\u9fff]/.test(ch)) freq[ch] = (freq[ch] || 0) + 1;
+      const cjk = Object.keys(freq).sort((a, b) => freq[a] - freq[b]);
+      if (cjk.length) return cjk[0];
+      const latin = (pool.match(/[A-Za-z][A-Za-z0-9]{1,}/g) || []).sort((a, b) => a.length - b.length)[0];
+      if (latin) return latin.slice(0, 3);
+      return 'a';
+    }
+
+    const controls = [];
+    const push = (el) => { if (el && controls.indexOf(el) === -1) controls.push(el); };
+    push(document.querySelector('input[type="search"]'));
+    push(document.querySelector('[role="searchbox"]'));
+    for (const el of document.querySelectorAll('input:not([type="hidden"])')) {
+      const hint = [el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('name'), el.id].join(' ');
+      if (/搜索|检索|查找|筛选|search|filter|query/i.test(hint)) push(el);
+    }
+    for (const el of document.querySelectorAll('select')) push(el);
+    for (const el of document.querySelectorAll('[data-filter]')) push(el);
+
+    let ctrl = null;
+    for (const el of controls) {
+      if (!visible(el) || el.disabled) continue;
+      if (el.tagName === 'SELECT' && el.options.length < 2) continue;
+      ctrl = el;
+      break;
+    }
+
+    const hasLiveRegion = liveEls().length > 0;
+    if (!ctrl) {
+      resolve({
+        applicable: false, triggered: false, reason: '页面无可见筛选/搜索控件（不适用）',
+        hasLiveRegion, resultChanged: false, before: null, after: null, liveAnnounced: null,
+      });
+      return;
+    }
+
+    const before = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: measureList().count };
+    const control = {
+      tag: ctrl.tagName.toLowerCase(),
+      type: (ctrl.getAttribute('type') || '').toLowerCase() || null,
+      hint: clip(ctrl.getAttribute('placeholder') || ctrl.getAttribute('aria-label') || ctrl.getAttribute('name') || ctrl.id || '', 40) || null,
+    };
+    let keyword = null;
+    let restore = null;
+    try {
+      if (ctrl.tagName === 'SELECT') {
+        const idx = ctrl.selectedIndex === 1 ? 0 : 1;
+        ctrl.selectedIndex = idx;
+        keyword = ctrl.options[idx] ? clip(ctrl.options[idx].textContent, 20) : null;
+        ctrl.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        keyword = pickKeyword();
+        const proto = ctrl.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+        const setVal = (v) => { try { if (setter) setter.call(ctrl, v); else ctrl.value = v; } catch (_) { ctrl.value = v; } };
+        // 直接 fill 在 React/Vue 受控组件上可能不触发监听：原生 setter + 补派发 input/change
+        setVal(keyword);
+        restore = () => { try { if (document.contains(ctrl)) { setVal(''); ctrl.dispatchEvent(new Event('input', { bubbles: true })); ctrl.dispatchEvent(new Event('change', { bubbles: true })); } } catch (_) { /* 忽略 */ } };
+        try { ctrl.focus(); } catch (_) { /* 忽略 */ }
+        ctrl.dispatchEvent(new Event('input', { bubbles: true }));
+        ctrl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } catch (err) {
+      resolve({
+        applicable: false, triggered: false, reason: `筛选控件操作失败: ${err && err.message}`,
+        hasLiveRegion, resultChanged: false, before, after: null, liveAnnounced: null, control,
+      });
+      return;
+    }
+
+    setTimeout(() => {
+      const after = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: countItems() };
+      const resultChanged = after.itemCount !== before.itemCount;
+      let applicable = true, liveAnnounced = null, reason = null;
+      if (!resultChanged) {
+        // 筛选没生效（关键词没命中/控件无监听）：判据不适用，绝不按缺陷计
+        applicable = false;
+        reason = '筛选未生效（结果集未变化，不作缺陷判定）';
+      } else if (!hasLiveRegion) {
+        liveAnnounced = null; // 没做播报 ≠ 播报失效；另作 P2 信号
+      } else {
+        liveAnnounced = after.liveText !== before.liveText;
+      }
+      if (restore) restore();
+      resolve({
+        applicable, triggered: true, reason, hasLiveRegion, resultChanged,
+        before: { liveText: before.liveText, itemCount: before.itemCount },
+        after: { liveText: after.liveText, itemCount: after.itemCount },
+        liveAnnounced, control, keyword,
+      });
+    }, settleMs);
+  });
+}
+
+/**
+ * 焦点归还（WCAG 2.4.3 / 2.1.2）：打开浮层 → Escape 关闭 → activeElement 是否回到触发元素。
+ * applicable=false 的场景一律不判缺陷：找不到触发器、点击后没浮层、Esc 关不掉浮层（后者另由 crawl 判）。
+ */
+async function measureFocusReturn(page, opts = {}) {
+  const out = { applicable: false, trigger: null, returned: null, activeAfter: null, reason: null };
+  const openWait = opts.cpuThrottle ? 500 : 300;
+  const closeWait = opts.cpuThrottle ? 450 : 250;
+  const DESTRUCTIVE = /删除|清空|重置|注销|退出|delete|clear|reset|remove|logout|submit/i;
+
+  const overlayState = () => page.evaluate(() => {
+    const SEL = '[role="dialog"], dialog[open], [aria-modal="true"], [popover]:popover-open, [class*="modal"], [class*="dialog"], [class*="popup"], [class*="overlay"], [class*="drawer"], [class*="sheet"], [class*="mask"]';
+    const vis = (el) => {
+      if (el.closest('[hidden], [inert]')) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 10 && r.height > 10;
+    };
+    const nodes = Array.from(document.querySelectorAll(SEL)).filter(vis);
+    return { count: nodes.length, sample: nodes.length ? (nodes[0].textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) : null };
+  });
+
+  try {
+    const base = await overlayState();
+    const cands = await page.evaluate((destructiveSource) => {
+      const DESTRUCTIVE_RE = new RegExp(destructiveSource, 'i');
+      const visible = (el) => {
+        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        const cs = getComputedStyle(el);
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) !== 0;
+      };
+      const sels = ['[aria-haspopup="dialog"]', '[aria-haspopup="true"]', '[data-modal]', '[aria-expanded]'];
+      const out = [];
+      const seen = new Set();
+      for (const s of sels) {
+        for (const el of document.querySelectorAll(s)) {
+          if (seen.has(el) || !visible(el)) continue;
+          seen.add(el);
+          if (/^(input|select|textarea)$/i.test(el.tagName)) continue;
+          const label = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+          if (DESTRUCTIVE_RE.test(label)) continue;
+          el.setAttribute('data-probe-focus-trigger', String(out.length));
+          out.push({ idx: out.length, tag: el.tagName.toLowerCase(), text: label.slice(0, 30) });
+          if (out.length >= 4) return out;
+        }
+      }
+      return out;
+    }, DESTRUCTIVE.source);
+
+    for (const cand of cands.slice(0, 3)) {
+      const clicked = await page.evaluate((idx) => {
+        const el = document.querySelector(`[data-probe-focus-trigger="${idx}"]`);
+        if (!el) return false;
+        try { el.focus(); el.click(); } catch (_) { return false; }
+        return true;
+      }, cand.idx);
+      if (!clicked) continue;
+      await page.waitForTimeout(openWait);
+
+      const opened = await overlayState();
+      const expandedOpen = await page.evaluate((idx) => {
+        const el = document.querySelector(`[data-probe-focus-trigger="${idx}"]`);
+        return !!el && el.getAttribute('aria-expanded') === 'true';
+      }, cand.idx);
+      if (opened.count <= base.count && !expandedOpen) {
+        // 点了没开浮层（折叠面板/纯导航）：换下一个候选，不算缺陷
+        try { await page.keyboard.press('Escape'); } catch (_) { /* 忽略 */ }
+        continue;
+      }
+
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(closeWait);
+      let stillOpen = (await overlayState()).count > base.count;
+      if (stillOpen) {
+        // Esc 无效：尝试点关闭按钮 / 遮罩（关不掉的情况交给 crawl 判 N03-State，此处只记录）
+        const closed = await page.evaluate(() => {
+          const CLOSE_RE = /^(关闭|取消|close|cancel|×|✕|x)$/i;
+          const scope = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="drawer"], [class*="sheet"]'));
+          for (const root of scope) {
+            for (const btn of root.querySelectorAll('button, [role="button"], a[href="#"]')) {
+              const t = (btn.textContent || btn.getAttribute('aria-label') || '').trim();
+              if (CLOSE_RE.test(t)) { try { btn.click(); return true; } catch (_) { /* 忽略 */ } }
+            }
+          }
+          return false;
+        });
+        if (closed) await page.waitForTimeout(closeWait);
+        stillOpen = (await overlayState()).count > base.count;
+      }
+
+      const state = await page.evaluate((idx) => {
+        const trig = document.querySelector(`[data-probe-focus-trigger="${idx}"]`);
+        const active = document.activeElement;
+        const isBody = !active || active === document.body || active === document.documentElement;
+        let seg = active && active.tagName ? active.tagName.toLowerCase() : 'none';
+        if (active && active.id) seg += '#' + active.id;
+        else if (active && typeof active.className === 'string' && active.className.trim()) seg += '.' + active.className.trim().split(/\s+/)[0];
+        const within = (node, root) => !!node && !!root && (node === root || root.contains(node));
+        const returned = !!trig && !isBody && (within(active, trig) || within(active, trig.parentElement));
+        return {
+          isBody,
+          activeAfter: seg,
+          activeText: active ? (active.textContent || active.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 30) : null,
+          returned,
+        };
+      }, cand.idx);
+
+      out.applicable = true;
+      out.trigger = `${cand.tag}:${cand.text}`;
+      if (stillOpen) {
+        out.applicable = false;
+        out.reason = 'Escape 与关闭按钮均未关闭浮层（交由 N03-State 判定，此处不计焦点缺陷）';
+        out.returned = null;
+        out.activeAfter = state.activeAfter;
+      } else {
+        out.returned = state.returned;
+        out.activeAfter = state.isBody ? 'body' : `${state.activeAfter}${state.activeText ? ':' + state.activeText : ''}`;
+      }
+      // 收尾：清掉内存标记，避免污染后续采集
+      await page.evaluate(() => {
+        for (const el of document.querySelectorAll('[data-probe-focus-trigger]')) el.removeAttribute('data-probe-focus-trigger');
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      });
+      return out;
+    }
+
+    if (!out.applicable) out.reason = out.reason || '未找到可打开浮层的触发元素（不适用）';
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('[data-probe-focus-trigger]')) el.removeAttribute('data-probe-focus-trigger');
+    });
+    return out;
+  } catch (err) {
+    out.reason = `焦点归还测量异常: ${err && err.message}`;
+    try {
+      await page.evaluate(() => {
+        for (const el of document.querySelectorAll('[data-probe-focus-trigger]')) el.removeAttribute('data-probe-focus-trigger');
+      });
+    } catch (_) { /* 忽略 */ }
+    return out;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 内存压测：超长文本 / 无图降级 / 空状态（不改源码，测完还原）            */
 /* ------------------------------------------------------------------ */
 
@@ -1984,6 +2351,8 @@ async function main() {
     });
     await coldCtx.addInitScript(installObservers);
     const coldPage = await coldCtx.newPage();
+    // v5.4：冷启动也必须施加同样的设备条件，否则 TBT/首帧与视口内测量不可比
+    await applyConditions(coldPage, opts);
     try {
       for (let i = 0; i < 3; i++) {
         if (i === 0) {
@@ -2023,6 +2392,10 @@ async function main() {
       });
       await ctx.addInitScript(installObservers);
       const page = await ctx.newPage();
+      // v5.4：CPU/网络节流必须在首帧导航之前施加
+      await applyConditions(page, opts);
+      // 节流下 networkidle 的判定窗口按倍率放宽（局部变量，不改 NAV_TIMEOUT 语义）
+      const idleTimeout = opts.network ? 6000 * 3 : 6000;
       // v5.3：加载期致命错误。改一行内联脚本却忘了同步 CSP 哈希时，整页脚本被浏览器拒执行、
       // 页面白屏，但其余指标全是「0 处问题」——这是最难发现的一类故障（本轮真实踩到）。
       const loadErrors = [];
@@ -2062,7 +2435,7 @@ async function main() {
           await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeout });
           await page.waitForTimeout(300);
         }
-        try { await page.waitForLoadState('networkidle', { timeout: 6000 }); } catch (_) { /* 长连接应用忽略 */ }
+        try { await page.waitForLoadState('networkidle', { timeout: idleTimeout }); } catch (_) { /* 长连接应用忽略 */ }
         await page.evaluate(() => document.fonts && document.fonts.ready);
         await page.waitForTimeout(500); // 等待渲染稳定
         // 加载期错误快照：只取「首次渲染完成前」的，压测/漫游阶段的错误另有 crawl.consoleErrors 记录
@@ -2110,14 +2483,14 @@ async function main() {
         if (vp.key === '02-mobile-390' && typeof perf.interactionPaintMs === 'number') {
           try {
             await page.goto(target, { waitUntil: 'domcontentloaded', timeout: opts.timeout });
-            try { await page.waitForLoadState('networkidle', { timeout: 6000 }); } catch (_) { /* 长连接应用忽略 */ }
+            try { await page.waitForLoadState('networkidle', { timeout: idleTimeout }); } catch (_) { /* 长连接应用忽略 */ }
             await page.evaluate(() => document.fonts && document.fonts.ready);
             await page.waitForTimeout(500);
           } catch (_) { /* 忽略，按当前状态继续 */ }
         }
 
         // v2.0/v3.0/v4.0：SoM 角标图 + 深度几何 + APCA + 美学 + 管线 + 光学/人机 + 存储契约（仅主移动端视口）
-        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null, uxAudit = null, nonTextContrast = null;
+        let somMap = null, deep = null, apca = null, axe = null, aesthetics = null, pipeline = null, storageKeys = null, crawl = null, ergonomics = null, dataState = null, uxAudit = null, nonTextContrast = null, a11yLive = null, focusReturn = null;
         if (vp.key === '02-mobile-390') {
           const som = await page.evaluate(buildSoM);
           await page.screenshot({ path: join(outDir, '02b-mobile-som.png') });
@@ -2146,9 +2519,16 @@ async function main() {
             delete uxAudit.thumbZoneRaw;
           }
           nonTextContrast = await page.evaluate(collectNonTextContrast);
+          // v5.4：a11y 实效——主视口采集之后、状态漫游（会重载）之前
+          try {
+            const settleMs = opts.cpuThrottle ? 400 * Math.min(3, Math.max(1, opts.cpuThrottle / 2)) : 400;
+            a11yLive = await page.evaluate(collectA11yLive, { settleMs });
+          } catch (err) { a11yLive = { applicable: false, reason: `aria-live 测量异常: ${err.message}` }; }
+          try { focusReturn = await measureFocusReturn(page, opts); }
+          catch (err) { focusReturn = { applicable: false, reason: `焦点归还测量异常: ${err.message}` }; }
           // v3.0：无损状态空间漫游（会重载页面，放在几何/压测之前）
           try {
-            crawl = await exploreStates(page, { outDir, target, maxClicks: 6 });
+            crawl = await exploreStates(page, { outDir, target, maxClicks: 6, timeout: opts.timeout });
             for (const st of crawl.states) if (st.screenshot) shots.push(st.screenshot);
           } catch (err) {
             crawl = { error: err.message };
@@ -2159,7 +2539,7 @@ async function main() {
             await page.waitForTimeout(300);
           } catch (_) { /* 忽略 */ }
         }
-        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit, nonTextContrast, loadErrors: loadErrorsAtLoad };
+        perViewport[vp.label] = { viewport: `${vp.width}x${vp.height}@${vp.dpr}`, dom, perf, somMap, deep, apca, axe, aesthetics, pipeline, ergonomics, storageKeys, crawl, dataState, uxAudit, nonTextContrast, a11yLive, focusReturn, loadErrors: loadErrorsAtLoad };
 
         // ---- 4. 四象限韧性压测（仅主移动端视口执行，避免重复）----
         if (vp.key === '02-mobile-390') {
@@ -2271,6 +2651,8 @@ async function main() {
       fixedTime: FIXED_TIME.toISOString(), // 截图与运行期使用的固定时钟；日期敏感的页面（如赛程默认时间范围）会据此落到对应数据态
       outputDir: outDir,
       prefs: Object.keys(prefs).length ? prefs : { colorScheme: 'default' },
+      // v5.4：实际施加的真实设备条件（未施加时显式写 null，便于基线不可比时能一眼看出来）
+      conditions: { cpuThrottle: opts.cpuThrottle || null, network: opts.network || null },
       seed: seed ? (seed.name || basename(seed.__path)) : null,
       screenshots: shots,
       viewports: VIEWPORTS.map((v) => ({ label: v.label, size: `${v.width}x${v.height}`, dpr: v.dpr })),
@@ -2292,6 +2674,8 @@ async function main() {
     dataState: primary.dataState || null,
     uxAudit: primary.uxAudit || null,
     nonTextContrast: primary.nonTextContrast || null,
+    a11yLive: primary.a11yLive || null,
+    focusReturn: primary.focusReturn || null,
     crawl: primary.crawl || null,
     offline: offline || null,
     gateMetrics,
@@ -2458,6 +2842,23 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   if (st.zoom150 && st.zoom150.overflow) v.push({ level: 'P1', code: 'A09', issue: '150% 字体放大后出现横向溢出（未用 rem 弹性）' });
   // v5.0：交互体验与移动端（I01–I08）
   if (primary.uxAudit && primary.uxAudit.inputFontSmallCount > 0) v.push({ level: 'P1', code: 'I02', issue: `${primary.uxAudit.inputFontSmallCount} 个移动端输入控件字号 <16px（iOS 聚焦会自动放大页面）` });
+  // v5.4：a11y 实效——aria-live 是否真的播报了筛选结果变化（只看结果，不看节点数量）
+  const live = primary.a11yLive || {};
+  if (live.liveAnnounced === false) {
+    const from = live.before ? live.before.itemCount : '?';
+    const to = live.after ? live.after.itemCount : '?';
+    v.push({
+      level: 'P1',
+      code: 'N01-Live',
+      issue: `筛选后结果数 ${from} → ${to} 已变化，但 aria-live 区域文本未更新：屏幕阅读器用户听不到结果变化（控件 ${live.control ? live.control.tag + (live.control.hint ? '「' + live.control.hint + '」' : '') : '未知'}）`,
+    });
+  } else if (live.applicable && live.hasLiveRegion === false) {
+    v.push({ level: 'P2', code: 'N01-Live-Absent', issue: '筛选结果变化但页面没有任何 aria-live/role=status 播报区（未做播报，非失效）' });
+  }
+  const fr = primary.focusReturn || {};
+  if (fr.applicable && fr.returned === false) {
+    v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
   if (st.textSpacing && st.textSpacing.overflow) v.push({ level: 'P1', code: 'I07', issue: 'WCAG 1.4.12 文本间距放宽后出现横向溢出' });
   if (st.overflow && typeof st.overflow.tbtDeltaMs === 'number' && st.overflow.tbtDeltaMs > 200) v.push({ level: 'P1', code: 'A01/A07', issue: `2000 条克隆压测新增 TBT ${st.overflow.tbtDeltaMs}ms（分批渲染缺失）` });
   if (offline && offline.offlineResilient === false) v.push({ level: 'P1', code: 'A09', issue: `离线断网重载失败: ${offline.detail || ''}` });
@@ -2507,6 +2908,9 @@ APCA Lc     : ${t.apca ? t.apca.belowThreshold + '/' + t.apca.checked + ' 处低
 输入属性    : ${t.uxAudit ? 'inputmode=' + t.uxAudit.inputsWithInputmode + ' autocomplete=' + t.uxAudit.inputsWithAutocomplete + ' / ' + t.uxAudit.inputTotal + ' 输入框' : 'N/A'}
 拇指区分布  : ${t.uxAudit && t.uxAudit.thumbZone ? 'top=' + t.uxAudit.thumbZone.top + '(占' + Math.round(t.uxAudit.thumbZone.topRatio * 100) + '%) mid=' + t.uxAudit.thumbZone.middle + ' bot=' + t.uxAudit.thumbZone.bottom + (t.uxAudit.thumbZone.topHeavy ? '  ⚠ 主操作偏顶部（信号，不阻断）' : '') : 'N/A'}
 非文本对比  : ${t.nonTextContrast ? t.nonTextContrast.below3to1 + '/' + t.nonTextContrast.checked + ' 处 <3:1（信号，不阻断）' : 'N/A'}
+设备条件    : ${t.meta.conditions ? 'CPU ×' + (t.meta.conditions.cpuThrottle || 1) + '  网络 ' + (t.meta.conditions.network || '不限速') : 'N/A'}
+aria-live 实效: ${t.a11yLive ? (t.a11yLive.liveAnnounced === false ? '⚠ 结果变了但未播报 (' + (t.a11yLive.before ? t.a11yLive.before.itemCount : '?') + '→' + (t.a11yLive.after ? t.a11yLive.after.itemCount : '?') + ')' : t.a11yLive.liveAnnounced === true ? '✓ 筛选结果已播报' : t.a11yLive.applicable === false ? '— 不适用: ' + (t.a11yLive.reason || '') : '— 无播报区（未做）') : 'N/A'}
+焦点归还    : ${t.focusReturn ? (t.focusReturn.applicable ? (t.focusReturn.returned ? '✓ 已归还 ' + t.focusReturn.trigger : '⚠ 未归还 → ' + t.focusReturn.activeAfter) : '— 不适用: ' + (t.focusReturn.reason || '')) : 'N/A'}
 文本间距    : ${s.textSpacing ? (s.textSpacing.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 150% 放大   : ${s.zoom150 ? (s.zoom150.overflow ? '⚠ 横向溢出' : '✓ 无溢出') : 'N/A'}
 2000条克隆  : ${s.overflow && typeof s.overflow.tbtDeltaMs === 'number' ? '新增 TBT ' + s.overflow.tbtDeltaMs + 'ms' : 'N/A'}
