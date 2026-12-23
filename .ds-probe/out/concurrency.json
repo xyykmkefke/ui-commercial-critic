@@ -1,0 +1,86 @@
+{
+ "galgame": {
+  "ids": {
+   "A": "662427",
+   "B": "688359",
+   "clickA": "clicked",
+   "clickB": "clicked"
+  },
+  "afterA": {
+   "localStorage": "{\"662427\":{\"s\":\"want\",\"t\":1797963691584,\"u\":1797963691584}}",
+   "toasts": [
+    "已加入我的游玩：妹控计划撤销"
+   ]
+  },
+  "afterB": {
+   "localStorage": "{\"688359\":{\"s\":\"want\",\"t\":1797963693126,\"u\":1797963693126}}",
+   "toasts": [
+    "已加入我的游玩：新时代魔法少女撤销"
+   ]
+  },
+  "bSawStorage": [
+   "yuc_gl_mine_v1",
+   "yuc_gl_dirty_v1"
+  ],
+  "aFinal": "{\"688359\":{\"s\":\"want\",\"t\":1797963693126,\"u\":1797963693126}}",
+  "aMineView": {
+   "inMineClass": 0,
+   "cards": 240
+  },
+  "hasBothAfterA": false
+ },
+ "ln": {
+  "ids": {
+   "A": "37782",
+   "B": "352515",
+   "clickA": "clicked",
+   "clickB": "clicked"
+  },
+  "afterA": {
+   "localStorage": "{\"37782\":{\"s\":\"want\",\"t\":1797963699121,\"vol\":0,\"u\":1797963699121,\"f\":0,\"fm\":\"\",\"ow\":0,\"mu\":0}}",
+   "toasts": [
+    "已加入我的阅读：来自新世界"
+   ]
+  },
+  "afterB": {
+   "localStorage": "{\"37782\":{\"s\":\"want\",\"t\":1797963699121,\"vol\":0,\"u\":1797963699121,\"f\":0,\"r\":0,\"rv\":\"\",\"nt\":\"\",\"rvU\":0,\"fm\":\"\",\"ow\":0,\"sp\":0,\"mu\":0},\"352515\":{\"s\":\"want\",\"t\":1797963700664,\"vol\":0,\"u\":1797963700664,\"f\":0,\"fm\":\"\",\"ow\":0,\"mu\":0}}",
+   "toasts": [
+    "已加入我的阅读：罪与罚"
+   ]
+  },
+  "bSawStorage": [
+   "yuc_ln_days_v1",
+   "yuc_ln_mine_v1",
+   "yuc_ln_dirty_v1"
+  ],
+  "aFinal": "{\"37782\":{\"s\":\"want\",\"t\":1797963699121,\"vol\":0,\"u\":1797963699121,\"f\":0,\"r\":0,\"rv\":\"\",\"nt\":\"\",\"rvU\":0,\"fm\":\"\",\"ow\":0,\"sp\":0,\"mu\":0},\"352515\":{\"s\":\"want\",\"t\":1797963700664,\"vol\":0,\"u\":1797963700664,\"f\":0,\"fm\":\"\",\"ow\":0,\"mu\":0}}",
+  "aMineView": {
+   "inMineClass": 0,
+   "cards": 240
+  },
+  "hasBothAfterA": true
+ },
+ "bangumi": {
+  "ids": {
+   "A": "624923",
+   "B": "511936",
+   "clickA": "no-btn",
+   "clickB": "no-btn"
+  },
+  "afterA": {
+   "localStorage": null,
+   "toasts": []
+  },
+  "afterB": {
+   "localStorage": null,
+   "toasts": []
+  },
+  "bSawStorage": [],
+  "aFinal": null,
+  "aMineView": {
+   "inMineClass": 0,
+   "cards": 215
+  },
+  "hasBothAfterA": false
+ }
+}

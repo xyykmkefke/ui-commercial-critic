@@ -1,0 +1,38 @@
+{
+  "app": "yuc-galgame-list",
+  "version": 1,
+  "exportedAt": "2026-12-22T18:14:10.912Z",
+  "items": [
+    {
+      "id": 88309,
+      "status": "done",
+      "addedAt": 1795371247247,
+      "updatedAt": 1795457647247
+    },
+    {
+      "id": 489496,
+      "status": "drop",
+      "addedAt": 1797963247247,
+      "updatedAt": 1797963247247
+    },
+    {
+      "id": 583342,
+      "status": "hold",
+      "addedAt": 1451606400000,
+      "updatedAt": 1451606400000
+    },
+    {
+      "id": 662427,
+      "status": "want",
+      "addedAt": 1700000000123.7,
+      "updatedAt": 1700000000123.7
+    },
+    {
+      "id": 688359,
+      "status": "doing",
+      "addedAt": 1700000000000,
+      "updatedAt": 1700000500000
+    }
+  ],
+  "deleted": {}
+}

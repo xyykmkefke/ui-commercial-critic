@@ -1,0 +1,48 @@
+{
+ "galgame": {
+  "ids": [
+   "662427",
+   "688359"
+  ],
+  "clicked": [
+   "662427",
+   "688359"
+  ],
+  "keys1": [
+   "yuc_gl_dirty_v1",
+   "yuc_gl_mine_v1",
+   "yuc_gl_prefs_v1"
+  ],
+  "delKeys": []
+ },
+ "ln": {
+  "ids": [
+   "37782",
+   "352515"
+  ],
+  "clicked": [
+   "37782",
+   "352515"
+  ],
+  "keys1": [
+   "yuc_ln_dirty_v1",
+   "yuc_ln_mine_v1",
+   "yuc_ln_prefs_v1",
+   "yuc_ln_days_v1"
+  ],
+  "delKeys": [
+   "yuc_ln_deleted_v1={\"37782\":1797964044262}"
+  ]
+ },
+ "bangumi": {
+  "ids": [
+   "624923",
+   "511936"
+  ],
+  "clicked": [],
+  "keys1": [
+   "yuc_prefs_v1"
+  ],
+  "delKeys": []
+ }
+}

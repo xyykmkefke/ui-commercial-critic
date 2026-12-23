@@ -1,0 +1,93 @@
+{
+ "galgame_quota": {
+  "id": "662427",
+  "snap1": {
+   "toasts": [
+    "保存失败：浏览器拒绝写入本地存储"
+   ],
+   "warnVisible": true,
+   "warnText": "收藏没能保存到浏览器（存储被拒绝写入），刷新或关闭页面后会丢失。请到「我的游玩」用「导出备份」先存一份。 ×",
+   "storage": null,
+   "cardHasOn": true,
+   "detailToggleLabel": "加入 · 想玩",
+   "mineCountText": null
+  },
+  "snap2": {
+   "storage": null,
+   "cardHasOn": false,
+   "toasts": [],
+   "warnVisible": false,
+   "warnText": "当前浏览器禁用了本地存储，加入的游戏只在本次打开期间有效。请切到「游玩记录」用「导出备份」保存结果。 ×"
+  },
+  "pageErrors": []
+ },
+ "ln_quota": {
+  "id": "37782",
+  "snap1": {
+   "toasts": [
+    "未保存：已加入我的阅读：来自新世界（本地存储不可用，详见顶部提示）",
+    "本地存储已满，本次改动未保存！请立即导出备份"
+   ],
+   "warnVisible": true,
+   "warnText": "浏览器本地存储已满，有改动没能保存，刷新后会丢失。请先导出备份，再清理不需要的收藏或清空本站数据。",
+   "storage": null,
+   "cardHasOn": true,
+   "detailToggleLabel": "加入 · 我的阅读",
+   "mineCountText": null
+  },
+  "snap2": {
+   "storage": null,
+   "cardHasOn": false,
+   "toasts": [],
+   "warnVisible": false,
+   "warnText": "当前浏览器禁用了本地存储，加入的书目只在本次打开期间有效。请切到「我的阅读」用「导出备份」保存结果。"
+  },
+  "pageErrors": []
+ },
+ "bangumi_quota": {
+  "id": "624923",
+  "snap1": {
+   "toasts": [
+    "未保存：已加入我的番剧：你好，我是受心上人所托来做恋爱药的魔女。（本地存储不可用，详见顶部提示）"
+   ],
+   "warnVisible": true,
+   "warnText": "本地存储已满，改动暂不保存。请导出备份后清理浏览器数据，或删除部分已看记录再试。",
+   "storage": null,
+   "cardHasOn": false,
+   "detailToggleLabel": "移出 · 我的番剧",
+   "mineCountText": "1"
+  },
+  "snap2": {
+   "storage": null,
+   "cardHasOn": false,
+   "toasts": [],
+   "warnVisible": false,
+   "warnText": "当前浏览器禁用了本地存储，加入的番剧只在本次打开期间有效。请切到「我的番剧」用「导出备份」保存结果。"
+  },
+  "pageErrors": []
+ },
+ "galgame_stale": {
+  "id": "662427",
+  "bBefore": {
+   "ariaPressed": "false",
+   "text": "＋记录"
+  },
+  "bAfter": {
+   "ariaPressed": "false",
+   "text": "＋记录"
+  },
+  "aStorage": "{\"662427\":{\"s\":\"want\",\"t\":1797963978316,\"u\":1797963978316}}"
+ },
+ "ln_stale": {
+  "id": "37782",
+  "bBefore": {
+   "ariaPressed": null,
+   "text": "加入"
+  },
+  "bAfter": {
+   "ariaPressed": null,
+   "text": "加入"
+  },
+  "aStorage": "{\"37782\":{\"s\":\"want\",\"t\":1797963982231,\"vol\":0,\"u\":1797963982231,\"f\":0,\"fm\":\"\",\"ow\":0,\"mu\":0}}"
+ }
+}

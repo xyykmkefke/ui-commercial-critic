@@ -1,6 +1,6 @@
 # ui-commercial-critic
 
-> **商业级前端 UI/UX 审计与验证编译器（v5.2）** —— 用确定性证据消灭 AI 的「看图幻觉」，用契约锁与硬性放行门禁（Release Gate）防止弱模型重构时丢逻辑、刷分或破坏布局。
+> **商业级前端 UI/UX 审计与验证编译器（v5.3）** —— 用确定性证据消灭 AI 的「看图幻觉」，用契约锁与硬性放行门禁（Release Gate）防止弱模型重构时丢逻辑、刷分或破坏布局。
 
 当前 AI 生成的 Web / 移动端前端普遍带有「极客工具表单 / 学生试验品感（AI Slop）」。更棘手的是：当执行复查与重构的 AI 模型前端审美与综合能力偏弱时，纯文本提示词会导致**看图/读码幻觉**、**审美失控**与**静默改丢业务逻辑**。
 
@@ -14,6 +14,10 @@
 | `bin/static-audit.mjs` | 零 AST 依赖：硬契约 vs 视图映射分级、CSS 架构扫描、Svelte 5 语法违规、IME 防护、反作弊（`!important`/`display:none` 异常增长）、**安全（`innerHTML` 未转义插值）**、**拖动替代（`dragAlternative` 参考）** |
 | `bin/crawler.mjs` | 无损状态空间漫游：过滤破坏性控件、DOM 骨架指纹去重、逐状态截图、Escape 可逆性、Hash 返回滚动恢复 |
 | `bin/gatekeeper.mjs` | 确定性放行裁判：Schema 校验 + 6 项硬阻断 + 4 项软警告，`exit 0/1` |
+| `bin/selftest-probe.mjs` | 探针自校准：合成坏页/好页，验证判据检出率与误报率（v5.3） |
+| `bin/pwa-audit.mjs` | PWA 更新流程与离线韧性体检：缓存策略、skipWaiting、update 触发、离线白屏（v5.3） |
+| `seeds/`、`run-matrix.sh` | 业务状态种子注入与五仓 × 双态矩阵跑批 |
+| `.ds-probe/` | 三仓数据安全实证脚本与原始数据（往返/并发/配额，对应前端审查 `datasafety.md`） |
 | `SKILL.md` + `references/` | 渐进式评审引擎：4 条红线、功能契约锁、公理库、有界自我修正闭环（最多 3 轮） |
 | `schemas/audit-report.schema.json` | 审计中间报告 Schema：每条缺陷强制绑定 SoM/公理/实测证据 |
 
@@ -33,7 +37,7 @@ node bin/probe.mjs ./my-project --save-baseline --project-dir ./my-project
 
 > 传入本地路径或目录时，`probe.mjs` 会自动启动临时 Node 静态 http 服务（随机端口），不再直接用 `file://`；同时 `serviceWorkers: 'block'` 屏蔽旧 PWA 缓存。
 
-### 四个 CLI
+### 六个 CLI
 
 ```bash
 # 探针：多视口截图 + SoM + Axe/APCA + 美学/管线/光学 + 四象限压测
@@ -49,6 +53,12 @@ node bin/crawler.mjs <URL|dir> [--out ./.ui-audit] [--max 6] [--executable <chro
 
 # 放行门禁（读取 .ui-audit/after/telemetry.json、static-audit.json、delta.json、audit-report.json）
 node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
+
+# 探针自校准（9 坏例检出 / 8 好例误报，不达标 exit 1）
+node bin/selftest-probe.mjs
+
+# PWA 更新与离线体检（14 项静态 + 4 项运行时）
+node bin/pwa-audit.mjs <URL|dir> [--out <path>]
 ```
 
 ### 输出文件（默认 `./.ui-audit/`）
@@ -156,7 +166,7 @@ node bin/gatekeeper.mjs [--dir ./.ui-audit] [--report <path>]
 
 ### v5.2 参考信号（不阻断，2026-12-21 R5-E）
 
-> 版本口径：自 2026-12-22 起 `package.json` 版本号对齐为 **5.2.0**（此前 v5.2 的两条参考信号已随 5.1.1 发布但未 bump），本节与 `SKILL.md` 的「参考信号（v5.2）」现与包版本一致。
+> 版本口径：当前 `package.json` 版本为 **5.3.0**（自 2026-12-22 起包版本与文档口径对齐；v5.3 增加探针自校准 `selftest-probe` 与 PWA 审计 `pwa-audit`，多态取证 `--color-scheme`/`--seed`/`--tag`）。历史口径：5.2.0 自 2026-12-22 起（此前 v5.2 的两条参考信号已随 5.1.1 发布但未 bump），本节与 `SKILL.md` 的「参考信号（v5.2）」现与包版本一致。
 
 补充两条「只加参考、不新增硬阻断」的盲区信号，避免让五仓已通过基线失效：
 
@@ -245,7 +255,7 @@ Roo Code: <your-project>/.roo/rules/ui-commercial-critic.md
 
 ```text
 ui-commercial-critic/
-├── package.json                      # ESM，四个 CLI：ui-probe / ui-crawl / ui-static / ui-gate
+├── package.json                      # ESM，六个 CLI：ui-probe / ui-crawl / ui-static / ui-gate / ui-selftest / ui-pwa
 ├── README.md
 ├── SKILL.md                          # 自主复查与有界自我修正闭环引擎（绑定 Gatekeeper）
 ├── schemas/
@@ -254,13 +264,13 @@ ui-commercial-critic/
 │   ├── probe.mjs                     # 确定性探针 + SoM + Axe/APCA + 光学/美学 + 四象限压测 + VRT
 │   ├── crawler.mjs                   # 安全 BFS 状态空间漫游器
 │   ├── static-audit.mjs              # 静态源码与功能契约审计器
-│   └── gatekeeper.mjs                # 确定性放行裁判（exit 0/1）
+│   ├── gatekeeper.mjs                # 确定性放行裁判（exit 0/1）
+│   ├── selftest-probe.mjs            # 探针自校准（坏例检出 / 好例误报）
+│   ├── pwa-audit.mjs                 # PWA 更新流程与离线韧性体检
+│   └── run-matrix.sh                 # 五仓 × 双态（浅色 / 暗色+种子）批量跑测
+├── seeds/                            # 业务状态种子注入脚本（localStorage / IndexedDB / 自定义 JS）
+├── .ds-probe/                        # 三仓数据安全实证脚本与原始数据（roundtrip/并发/配额）
 └── references/
-    ├── design-tokens.md              # oklch 色板 / 海拔 / 8pt 网格 / 样式化 select / 过渡
-    ├── inline-svg-kit.md             # 33 个 24×24 线性内联 SVG + .icon-inline 居中容器
-    ├── stack-guardrails.md           # 三类技术栈架构规范 + 契约锁 + IME/焦点环
-    ├── archetype-blueprints.md       # 三类垂直业务原型商业级装配蓝图
-    └── project-profiles.md           # 5 个目标项目的栈专属复查档案 + 探针反模式
 ```
 
 ## 设计原则
