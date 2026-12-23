@@ -93,6 +93,11 @@ const CASES = [
     html: shell('不折行', '<div class="pad"><button style="white-space:nowrap;padding:10px 14px;min-height:44px">回到搜索</button></div>'),
   },
   {
+    id: 'bad-scroll-lock', expect: ['N05-ScrollLock'],
+    note: '浮层关闭后没撤销 body overflow:hidden（页面滑不动的经典成因）',
+    html: shell('滚动锁残留', '<div class="pad"><button id="openM" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button><div id="panelM" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:20px;background:#fff;border:1px solid #999;padding:16px"><p>面板内容</p><button id="closeM" type="button" aria-label="关闭" style="min-height:44px">关闭</button></div></div><script>(function(){var o=document.getElementById("openM"),m=document.getElementById("panelM"),c=document.getElementById("closeM");o.addEventListener("click",function(){m.style.display="block";document.body.style.overflow="hidden";});c.addEventListener("click",function(){m.style.display="none";});})();</script>'),
+  },
+  {
     id: 'bad-csp', expect: ['A10'],
     note: 'CSP 哈希失配导致内联脚本被拒执行（页面白屏级故障）—— 本轮真实踩到',
     html: '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src \'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\'"><title>CSP 阻断</title></head><body><main><h1>CSP 阻断</h1><p>内联脚本会被浏览器拒绝执行。</p></main><script>document.querySelector("h1").textContent="脚本执行了";</script></body></html>',
@@ -111,6 +116,66 @@ const CASES = [
     id: 'good-checkbox', expect: [],
     note: '14px checkbox 不该被当成 iOS 输入框放大（I02 误报）—— 来自 cyber 真实误报',
     html: shell('复选框', '<div class="pad"><label style="display:inline-flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" style="width:44px;height:44px;font-size:14px;appearance:none;border:1px solid #8a8a8a;border-radius:4px"><span>已领取</span></label></div>'),
+  },
+  {
+    id: 'bad-live-silent', expect: ['N01-Live'],
+    note: '有 aria-live 区域但筛选后不更新它（列表 5→1，播报文本恒为「共 5 条」）',
+    html: shell('筛选不播报', `<div class="pad">
+  <label for="q" style="display:block">搜索游戏</label>
+  <input id="q" type="search" placeholder="搜索游戏" style="width:100%;height:44px;font-size:16px;box-sizing:border-box">
+  <p id="count" aria-live="polite" style="margin:8px 0">共 5 条</p>
+  <ul id="list" style="margin:0;padding-left:20px">
+    <li>阿尔法之心</li><li>贝塔物语</li><li>伽马幻想</li><li>德尔塔列车</li><li>艾普西隆学园</li>
+  </ul>
+</div>
+<script>
+const q = document.getElementById('q'), list = document.getElementById('list');
+q.addEventListener('input', () => {
+  const kw = q.value.trim();
+  for (const li of list.children) li.hidden = !!(kw && !li.textContent.includes(kw));
+});
+</script>`),
+  },
+  {
+    id: 'good-live-ok', expect: [],
+    note: '筛选后正确更新 aria-live 文本（共 N 条随之变化，不应误报 N01-Live）',
+    html: shell('筛选已播报', `<div class="pad">
+  <label for="q" style="display:block">搜索游戏</label>
+  <input id="q" type="search" placeholder="搜索游戏" style="width:100%;height:44px;font-size:16px;box-sizing:border-box">
+  <p id="count" aria-live="polite" style="margin:8px 0">共 5 条</p>
+  <ul id="list" style="margin:0;padding-left:20px">
+    <li>阿尔法之心</li><li>贝塔物语</li><li>伽马幻想</li><li>德尔塔列车</li><li>艾普西隆学园</li>
+  </ul>
+</div>
+<script>
+const q = document.getElementById('q'), list = document.getElementById('list'), count = document.getElementById('count');
+q.addEventListener('input', () => {
+  const kw = q.value.trim();
+  let shown = 0;
+  for (const li of list.children) {
+    const keep = !kw || li.textContent.includes(kw);
+    li.hidden = !keep;
+    if (keep) shown++;
+  }
+  count.textContent = '共 ' + shown + ' 条';
+});
+</script>`),
+  },
+  {
+    id: 'bad-focus-lost', expect: ['N03-Focus'],
+    note: '按钮打开自制浮层，Esc 关闭后焦点落在 body（未归还触发元素）',
+    html: shell('焦点未归还', `<div class="pad">
+  <button id="opener" aria-haspopup="dialog" style="min-width:44px;min-height:44px;padding:10px 16px;font-size:16px">打开设置</button>
+  <div id="dlg" role="dialog" class="modal" hidden style="position:fixed;inset:8%;background:#fff;border:1px solid #ccc;padding:16px;z-index:10">
+    <p>设置面板内容</p>
+    <button id="closer" style="min-width:44px;min-height:44px;font-size:16px">关闭</button>
+  </div>
+</div>
+<script>
+const opener = document.getElementById('opener'), dlg = document.getElementById('dlg'), closer = document.getElementById('closer');
+opener.addEventListener('click', () => { dlg.hidden = false; closer.focus(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.hidden) dlg.hidden = true; });
+</script>`),
   },
   {
     id: 'good-dark', expect: [], prefs: ['--color-scheme', 'dark'],
@@ -148,7 +213,7 @@ async function readVerdicts(id) {
 
 const results = [];
 await prepare();
-process.stdout.write('[selftest] 已生成 10 个 fixture，开始逐项校准 probe…\n');
+process.stdout.write(`[selftest] 已生成 ${CASES.length} 个 fixture，开始逐项校准 probe…\n`);
 
 for (const c of CASES) {
   const err = runProbe(c.id);
