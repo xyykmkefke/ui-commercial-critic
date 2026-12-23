@@ -725,7 +725,19 @@ function collectDeepGeometry() {
     if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) continue;
     const hits = document.elementsFromPoint(cx, cy);
     const top = hits[0];
-    if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+    if (!top) {
+      // v5.6：中心点命不中任何元素 —— mask / clip-path / pointer-events 把这块点击区挖掉了。
+      // 之前这里是 `if (top && ...)`，top 为假就直接跳过，所以 galgame 菜单被 mask-image
+      // 吃掉点击时探针一声不响（5 个入口点不到，全靠人工 elementFromPoint 才发现）。
+      occludedTargets.push({
+        selector: pathOf(el),
+        text: (el.textContent || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 24),
+        reason: 'no-hit',
+        note: '中心点命不中任何元素（mask/clip-path/pointer-events 挖掉了点击区）',
+      });
+      continue;
+    }
+    if (top !== el && !el.contains(top) && !top.contains(el)) {
       // v5.1：固定/吸顶 chrome（底栏、页头）覆盖滚动内容中心时，若滚动即可让目标露出，
       // 不算物理遮挡（WCAG 2.4.11 的「可滚动到达」）；尝试滚动到视口中心后复测。
       const isFixedChrome = (node) => {
@@ -888,7 +900,21 @@ function collectDeepGeometry() {
     }
   }
 
-  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy, verticalReach: { viewportH: +vvh.toFixed(1), fixedOffscreen, clippedOffscreen } };
+  // v5.6：mask / clip-path 容器内含可点元素 → 点击可能被挖空。
+  // 实测结论：elementsFromPoint 不参与 mask 的命中计算（mask 只在真实点击派发时生效），
+  // 所以没法用几何判据精确判定；只能把这批容器标出来让人工复核。
+  // 真实事故：galgame 窄屏菜单用 mask-image 做右缘渐隐，后 5 个入口点不到。
+  const maskRisk = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const cs = getComputedStyle(el);
+    const maskVal = cs.maskImage && cs.maskImage !== 'none' ? cs.maskImage : (cs.webkitMaskImage && cs.webkitMaskImage !== 'none' ? cs.webkitMaskImage : '');
+    const clipVal = cs.clipPath && cs.clipPath !== 'none' ? cs.clipPath : '';
+    if (!maskVal && !clipVal) continue;
+    const n = el.querySelectorAll('button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])').length;
+    if (n > 0) maskRisk.push({ selector: pathOf(el), kind: maskVal ? 'mask' : 'clip-path', value: String(maskVal || clipVal).slice(0, 48), interactive: n });
+  }
+
+  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy, maskRisk, verticalReach: { viewportH: +vvh.toFixed(1), fixedOffscreen, clippedOffscreen } };
 }
 
 /** 基于有效背景合成计算 APCA，按字号/字重给出 Lc 阈值。 */
@@ -3109,6 +3135,15 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const fr = primary.focusReturn || {};
   if (fr.applicable && fr.returned === false) {
     v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
+  // v5.6：mask / clip-path 风险信号（见 collectDeepGeometry 里的说明：几何判据检测不到）
+  if (primary.deep && primary.deep.maskRisk && primary.deep.maskRisk.length > 0) {
+    const worst = primary.deep.maskRisk[0];
+    v.push({
+      level: 'P2', code: 'N06-MaskRisk',
+      issue: `${primary.deep.maskRisk.length} 个容器用 ${worst.kind} 裁剪且内含可点元素（${worst.interactive} 个）—— 透明区的按钮点不到，需人工核对`,
+      samples: primary.deep.maskRisk.slice(0, 3).map((x) => `${x.selector} ${x.kind}(${x.interactive})`),
+    });
   }
   // v5.6：滚动锁残留 —— 浮层关闭后 body 的 overflowY 仍停在 hidden，页面再也滑不动
   if (fr.lockBefore && fr.lockAfter && fr.lockBefore.body !== 'hidden' && fr.lockAfter.body === 'hidden') {

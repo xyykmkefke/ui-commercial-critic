@@ -93,6 +93,11 @@ const CASES = [
     html: shell('不折行', '<div class="pad"><button style="white-space:nowrap;padding:10px 14px;min-height:44px">回到搜索</button></div>'),
   },
   {
+    id: 'bad-mask-hit', expect: ['N06-MaskRisk'],
+    note: 'mask-image 容器内含可点元素（elementsFromPoint 抓不到，只能静态标记）—— galgame 菜单的真实成因',
+    html: shell('遮罩拦截点击', '<div style="display:flex;width:300px;-webkit-mask-image:linear-gradient(to right,#000 0,#000 45%,transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 45%,transparent 100%)"><button style="flex:0 0 100px;min-height:44px">左</button><button style="flex:0 0 100px;min-height:44px">中</button><button style="flex:0 0 100px;min-height:44px">右</button></div>'),
+  },
+  {
     id: 'bad-scroll-lock', expect: ['N05-ScrollLock'],
     note: '浮层关闭后没撤销 body overflow:hidden（页面滑不动的经典成因）',
     html: shell('滚动锁残留', '<div class="pad"><button id="openM" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button><div id="panelM" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:20px;background:#fff;border:1px solid #999;padding:16px"><p>面板内容</p><button id="closeM" type="button" aria-label="关闭" style="min-height:44px">关闭</button></div></div><script>(function(){var o=document.getElementById("openM"),m=document.getElementById("panelM"),c=document.getElementById("closeM");o.addEventListener("click",function(){m.style.display="block";document.body.style.overflow="hidden";});c.addEventListener("click",function(){m.style.display="none";});})();</script>'),
