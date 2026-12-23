@@ -435,6 +435,25 @@ function collectDomMetrics() {
     viewportHeight: vh,
     percent: vh ? +((topBottom / vh) * 100).toFixed(1) : 0,
     over30Percent: vh ? topBottom / vh > 0.3 : false,
+    // v5.6：交叉校验「主内容起点」。上面的 heightPx 靠 class 匹配（header/nav/filter/toolbar…），
+    // 自定义命名的条（minebar / bulkbar / 榜单头）会被漏掉 —— bangumi 的 minebar 69px
+    // 因此不算进顶栏，探针报 20% 而真实内容起点是 34.6%。这里直接量内容区第一个块的 top。
+    contentTop: (() => {
+      // 取「所有顶部条的最大 bottom」而不是某个容器：minebar / resultbar / bulkbar 这类
+      // 自定义命名的条不在原来的 class 模糊匹配里，且 #grid 在空视图下高度不足会回退到 main。
+      const SEL = 'header, #minebar, .minebar, #searchbar, .searchbar, .resultbar, .bulkbar, .edition, .chips, .chips-row';
+      let maxB = 0, from = null;
+      for (const el of document.querySelectorAll(SEL)) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 8 || r.bottom <= 0) continue;
+        if (r.height > vh * 0.6) continue;      // 排除整页容器
+        if (r.bottom > maxB) { maxB = r.bottom; from = (el.id || String(el.className || el.tagName)).split(/\s+/)[0].slice(0, 16); }
+      }
+      if (!maxB) return null;
+      return { px: Math.round(maxB), percent: vh ? +((maxB / vh) * 100).toFixed(1) : 0, from };
+    })(),
     navWrapped: (() => {
       const nav = document.querySelector('nav, header');
       if (!nav) return false;
@@ -3081,6 +3100,10 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   if (p.cls && p.cls.abnormal) v.push({ level: 'P0', code: 'A05', issue: `CLS=${p.cls.value} 超过 0.05 阈值` });
   if (d.overflow && d.overflow.horizontalOverflow) v.push({ level: 'P0', code: 'G03/H04', issue: `横向溢出 ${d.overflow.scrollWidth}px > ${d.overflow.innerWidth}px` });
   if (d.topControlArea && d.topControlArea.over30Percent) v.push({ level: 'P0', code: '红线A', issue: `顶部控制区占视口 ${d.topControlArea.percent}% (>30%)` });
+  // v5.6：内容起点交叉校验 —— class 匹配会漏掉自定义命名的顶部条，用它兜底
+  else if (d.topControlArea && d.topControlArea.contentTop && d.topControlArea.contentTop.percent > 30) {
+    v.push({ level: 'P0', code: '红线A', issue: `主内容起点在 ${d.topControlArea.contentTop.percent}%（${d.topControlArea.contentTop.px}px，>30%）—— 自定义顶部条未被 class 统计，真实顶栏比 ${d.topControlArea.percent}% 更高` });
+  }
   if (d.topControlArea && d.topControlArea.navWrapped) v.push({ level: 'P1', code: '红线A', issue: '导航发生文字折行' });
   if (d.touchTargets && d.touchTargets.under44 > 0) v.push({ level: 'P1', code: 'H01', issue: `${d.touchTargets.under44} 个触控热区 <44×44px` });
   if (d.nativeControls && (d.nativeControls.nativeSelect > 0 || d.nativeControls.nativeCheckbox > 0)) v.push({ level: 'P1', code: 'H03', issue: `未重绘原生控件: select=${d.nativeControls.nativeSelect}, checkbox=${d.nativeControls.nativeCheckbox}` });
