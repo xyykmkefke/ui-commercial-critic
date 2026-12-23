@@ -9,7 +9,8 @@
     "ui-crawl": "./bin/crawler.mjs",
     "ui-static": "./bin/static-audit.mjs",
     "ui-gate": "./bin/gatekeeper.mjs",
-    "ui-selftest": "./bin/selftest-probe.mjs"
+    "ui-selftest": "./bin/selftest-probe.mjs",
+    "ui-pwa": "./bin/pwa-audit.mjs"
   },
   "scripts": {
     "probe": "node bin/probe.mjs",
@@ -19,8 +20,9 @@
     "selftest": "node bin/selftest-probe.mjs",
     "baseline": "node bin/probe.mjs --save-baseline",
     "verify": "node bin/probe.mjs --verify",
-    "check": "node --check bin/probe.mjs && node --check bin/crawler.mjs && node --check bin/static-audit.mjs && node --check bin/gatekeeper.mjs && node --check bin/selftest-probe.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "check": "node --check bin/probe.mjs && node --check bin/crawler.mjs && node --check bin/static-audit.mjs && node --check bin/gatekeeper.mjs && node --check bin/selftest-probe.mjs && node --check bin/pwa-audit.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "pwa": "node bin/pwa-audit.mjs"
   },
   "keywords": [
     "ui-audit",
