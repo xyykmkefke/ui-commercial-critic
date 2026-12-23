@@ -93,6 +93,11 @@ const CASES = [
     html: shell('不折行', '<div class="pad"><button style="white-space:nowrap;padding:10px 14px;min-height:44px">回到搜索</button></div>'),
   },
   {
+    id: 'bad-scroll-lock', expect: ['N05-ScrollLock'],
+    note: '浮层关闭后没撤销 body overflow:hidden（页面滑不动的经典成因）',
+    html: shell('滚动锁残留', '<div class="pad"><button id="openM" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button><div id="panelM" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:20px;background:#fff;border:1px solid #999;padding:16px"><p>面板内容</p><button id="closeM" type="button" aria-label="关闭" style="min-height:44px">关闭</button></div></div><script>(function(){var o=document.getElementById("openM"),m=document.getElementById("panelM"),c=document.getElementById("closeM");o.addEventListener("click",function(){m.style.display="block";document.body.style.overflow="hidden";});c.addEventListener("click",function(){m.style.display="none";});})();</script>'),
+  },
+  {
     id: 'bad-csp', expect: ['A10'],
     note: 'CSP 哈希失配导致内联脚本被拒执行（页面白屏级故障）—— 本轮真实踩到',
     html: '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src \'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\'"><title>CSP 阻断</title></head><body><main><h1>CSP 阻断</h1><p>内联脚本会被浏览器拒绝执行。</p></main><script>document.querySelector("h1").textContent="脚本执行了";</script></body></html>',

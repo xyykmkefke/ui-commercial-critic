@@ -1985,6 +1985,14 @@ async function measureFocusReturn(page, opts = {}) {
 
   try {
     const base = await overlayState();
+    // v5.6：滚动锁基线。用户报「页面有时候无法滑动」——浮层打开时给 body 加 overflow:hidden，
+    // 某条关闭路径漏了撤销，页面就永久不能滚。之前没有这个判据，只能靠人工脚本兜底。
+    const lockSnapshot = () => page.evaluate(() => ({
+      body: getComputedStyle(document.body).overflowY,
+      html: getComputedStyle(document.documentElement).overflowY,
+      cls: (typeof document.body.className === 'string' ? document.body.className : '').split(/\s+/).filter(Boolean).slice(0, 8).join(' '),
+    }));
+    out.lockBefore = await lockSnapshot();
     const cands = await page.evaluate((destructiveSource) => {
       const DESTRUCTIVE_RE = new RegExp(destructiveSource, 'i');
       const visible = (el) => {
@@ -2115,6 +2123,7 @@ async function measureFocusReturn(page, opts = {}) {
 
       out.applicable = true;
       out.trigger = `${cand.tag}:${cand.text}`;
+      out.lockAfter = await lockSnapshot();
       if (stillOpen) {
         out.applicable = false;
         out.reason = 'Escape 与关闭按钮均未关闭浮层（交由 N03-State 判定，此处不计焦点缺陷）';
@@ -3100,6 +3109,10 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const fr = primary.focusReturn || {};
   if (fr.applicable && fr.returned === false) {
     v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
+  // v5.6：滚动锁残留 —— 浮层关闭后 body 的 overflowY 仍停在 hidden，页面再也滑不动
+  if (fr.lockBefore && fr.lockAfter && fr.lockBefore.body !== 'hidden' && fr.lockAfter.body === 'hidden') {
+    v.push({ level: 'P1', code: 'N05-ScrollLock', issue: `浮层关闭后 body overflowY 仍为 hidden（开前是 ${fr.lockBefore.body}）—— 页面滑不动，关闭路径漏了释放滚动锁` });
   }
   // v5.5：闭合路径 —— 只能靠 Esc 关的浮层，在触屏设备上等于关不掉
   if (fr.exitPath && fr.exitPath.kind === 'none') {
