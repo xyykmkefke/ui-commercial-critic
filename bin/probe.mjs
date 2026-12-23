@@ -1633,7 +1633,7 @@ function collectA11yLive(opts) {
     });
     function measureList() {
       let best = { count: 0, container: null, samples: [] };
-      const cands = document.querySelectorAll('main, [role="list"], [class*="list"], [class*="grid"], [class*="items"], [class*="result"], ul, ol, tbody');
+      const cands = document.querySelectorAll('main, [role="list"], [class*="list"], [class*="grid"], [class*="items"], [class*="result"], [class*="ledger"], [class*="feed"], [class*="entries"], ul, ol, tbody');
       for (const el of cands) {
         const kids = visibleKids(el);
         if (kids.length < 2) continue;
@@ -1690,78 +1690,223 @@ function collectA11yLive(opts) {
     for (const el of document.querySelectorAll('select')) push(el);
     for (const el of document.querySelectorAll('[data-filter]')) push(el);
 
-    let ctrl = null;
-    for (const el of controls) {
-      if (!visible(el) || el.disabled) continue;
-      if (el.tagName === 'SELECT' && el.options.length < 2) continue;
-      ctrl = el;
-      break;
-    }
-
-    const hasLiveRegion = liveEls().length > 0;
-    if (!ctrl) {
-      resolve({
-        applicable: false, triggered: false, reason: '页面无可见筛选/搜索控件（不适用）',
-        hasLiveRegion, resultChanged: false, before: null, after: null, liveAnnounced: null,
-      });
-      return;
-    }
-
-    const before = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: measureList().count };
-    const control = {
-      tag: ctrl.tagName.toLowerCase(),
-      type: (ctrl.getAttribute('type') || '').toLowerCase() || null,
-      hint: clip(ctrl.getAttribute('placeholder') || ctrl.getAttribute('aria-label') || ctrl.getAttribute('name') || ctrl.id || '', 40) || null,
+    const findCtrl = () => {
+      for (const el of controls) {
+        if (!visible(el) || el.disabled) continue;
+        if (el.tagName === 'SELECT' && el.options.length < 2) continue;
+        return el;
+      }
+      return null;
     };
-    let keyword = null;
-    let restore = null;
-    try {
-      if (ctrl.tagName === 'SELECT') {
-        const idx = ctrl.selectedIndex === 1 ? 0 : 1;
-        ctrl.selectedIndex = idx;
-        keyword = ctrl.options[idx] ? clip(ctrl.options[idx].textContent, 20) : null;
-        ctrl.dispatchEvent(new Event('change', { bubbles: true }));
-      } else {
-        keyword = pickKeyword();
-        const proto = ctrl.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
-        const setVal = (v) => { try { if (setter) setter.call(ctrl, v); else ctrl.value = v; } catch (_) { ctrl.value = v; } };
-        // 直接 fill 在 React/Vue 受控组件上可能不触发监听：原生 setter + 补派发 input/change
-        setVal(keyword);
-        restore = () => { try { if (document.contains(ctrl)) { setVal(''); ctrl.dispatchEvent(new Event('input', { bubbles: true })); ctrl.dispatchEvent(new Event('change', { bubbles: true })); } } catch (_) { /* 忽略 */ } };
-        try { ctrl.focus(); } catch (_) { /* 忽略 */ }
-        ctrl.dispatchEvent(new Event('input', { bubbles: true }));
-        ctrl.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    } catch (err) {
-      resolve({
-        applicable: false, triggered: false, reason: `筛选控件操作失败: ${err && err.message}`,
-        hasLiveRegion, resultChanged: false, before, after: null, liveAnnounced: null, control,
-      });
-      return;
-    }
 
-    setTimeout(() => {
-      const after = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: countItems() };
-      const resultChanged = after.itemCount !== before.itemCount;
-      let applicable = true, liveAnnounced = null, reason = null;
-      if (!resultChanged) {
-        // 筛选没生效（关键词没命中/控件无监听）：判据不适用，绝不按缺陷计
-        applicable = false;
-        reason = '筛选未生效（结果集未变化，不作缺陷判定）';
-      } else if (!hasLiveRegion) {
-        liveAnnounced = null; // 没做播报 ≠ 播报失效；另作 P2 信号
-      } else {
-        liveAnnounced = after.liveText !== before.liveText;
+    const labelOf = (el) => [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title')].join(' ').replace(/\s+/g, ' ').trim();
+
+    // 每块 live 区域单独快照：只认「结果型」区域的文本变化，避开 loading/toast 等无关播报的噪声
+    const liveSnap = () => liveEls().map((el) => {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      return {
+        key: el.id || cls || el.tagName.toLowerCase(),
+        preferred: /result|announce|count|播报/i.test(el.id + ' ' + cls),
+        busy: el.getAttribute('aria-busy') === 'true' || !!el.closest('[aria-busy="true"]'),
+        text: (el.textContent || '').trim().replace(/\s+/g, ' '),
+      };
+    });
+    const announcedBetween = (b, a) => {
+      if (!b.length) return null;
+      const prefB = b.filter((x) => x.preferred);
+      const prefA = a.filter((x) => x.preferred);
+      if (prefB.length) {
+        if (prefA.length !== prefB.length) return true;
+        return prefB.some((x, i) => x.text !== prefA[i].text);
       }
-      if (restore) restore();
-      resolve({
-        applicable, triggered: true, reason, hasLiveRegion, resultChanged,
-        before: { liveText: before.liveText, itemCount: before.itemCount },
-        after: { liveText: after.liveText, itemCount: after.itemCount },
-        liveAnnounced, control, keyword,
+      // 没有结果型区域时退回「任意非 busy 区域文本变化」
+      return b.some((x, i) => !x.busy && x.text !== (a[i] || {}).text);
+    };
+
+    // 窄视口下筛选面板常折叠在抽屉里（如 light-novel-library 的 .search{display:none} + 「筛选」按钮）：
+    // 先点开同容器/同类触发器，再判断控件是否可用，否则整条判据会被误报成「不适用」而永远测不着力。
+    const expandCands = () => Array.from(document.querySelectorAll('button, [role="button"], summary, [aria-expanded]')).filter((el) => {
+      if (!visible(el)) return false;
+      const exp = el.getAttribute('aria-expanded');
+      if (exp === 'true') return false;
+      return exp === 'false' || /筛选|过滤|搜索|条件|展开|更多|filter|search|more|expand/i.test(labelOf(el));
+    }).slice(0, 4);
+
+    // 当前视图列表为空（如 bangumi 默认落在「我的番剧」且无收藏）时，先切到有内容的页签/清空筛选，
+    // 否则「结果集不变」会被误读成「筛选未生效」。
+    const contentCands = () => {
+      const clear = Array.from(document.querySelectorAll('button, [role="button"]')).filter((el) => visible(el) && /清除筛选|清空筛选|重置筛选|清除过滤|全部年份|clear filter|reset filter/i.test(labelOf(el)));
+      const tabs = Array.from(document.querySelectorAll('[data-tab], [role="tab"], [aria-pressed]')).filter((el) => {
+        if (!visible(el)) return false;
+        if (el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true') return false;
+        return !!(el.getAttribute('data-tab') || el.getAttribute('role') === 'tab' || el.getAttribute('aria-pressed') === 'false');
       });
-    }, settleMs);
+      return clear.concat(tabs).slice(0, 4);
+    };
+
+    const notApplicable = (reason, extra) => resolve(Object.assign({
+      applicable: false, triggered: false, reason,
+      hasLiveRegion: liveEls().length > 0, resultChanged: false, before: null, after: null, liveAnnounced: null,
+    }, extra || {}));
+
+    // 关键词候选：最稀有的汉字（缩小最多）→ 中间条目里的二字词（命中更稳）→ 最短拉丁词
+    const keywordCands = () => {
+      const list = measureList();
+      const texts = list.samples.slice();
+      if (!texts.length) {
+        for (const el of document.querySelectorAll('li, article, [class*="item"], [class*="card"], [class*="row"]')) {
+          if (!visible(el)) continue;
+          const t = (el.textContent || '').trim();
+          if (t) { texts.push(t); if (texts.length >= 5) break; }
+        }
+      }
+      const pool = texts.join(' ');
+      const freq = {};
+      for (const ch of pool) if (/[\u4e00-\u9fff]/.test(ch)) freq[ch] = (freq[ch] || 0) + 1;
+      const out = Object.keys(freq).sort((a, b) => freq[a] - freq[b]).slice(0, 1);
+      const mid = texts[Math.floor(texts.length / 2)] || '';
+      const two = (mid.match(/[\u4e00-\u9fff]{2}/) || [])[0];
+      if (two && out.indexOf(two) === -1) out.push(two);
+      const latin = (pool.match(/[A-Za-z][A-Za-z0-9]{1,}/g) || []).sort((a, b) => a.length - b.length)[0];
+      if (latin) out.push(latin.slice(0, 3));
+      return out.length ? out : ['a'];
+    };
+
+    // 一次「有效筛选」不一定由第一个控件造成（如 ln 的 kind 全库同值、改了也 240→240）。
+    // 因此把候选拆成 (控件 × 取值) 队列，逐个试到结果集真的变化为止；试完仍不变才算「不适用」。
+    const buildAttempts = () => {
+      const list = [];
+      let used = 0;
+      for (const el of controls) {
+        if (!visible(el) || el.disabled) continue;
+        if (el.tagName === 'SELECT') {
+          if (el.options.length < 2) continue;
+          if (++used > 3) break;
+          const idxs = [];
+          for (let i = 0; i < el.options.length && idxs.length < 3; i++) if (i !== el.selectedIndex) idxs.push(i);
+          for (const i of idxs) list.push({ ctrl: el, optionIdx: i });
+        } else {
+          if (++used > 3) break;
+          for (const kw of keywordCands()) list.push({ ctrl: el, keyword: kw });
+        }
+      }
+      return list.slice(0, 6);
+    };
+
+    const attempt = (entries, i, prep) => {
+      if (i >= entries.length) {
+        return notApplicable(`筛选未生效（已试 ${entries.length} 个控件/取值，结果集均未变化，不作缺陷判定）`, { prep, tried: entries.length });
+      }
+      const entry = entries[i];
+      const ctrl = entry.ctrl;
+      if (!ctrl || !document.contains(ctrl) || !visible(ctrl)) return attempt(entries, i + 1, prep);
+      const before = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: measureList().count };
+      const beforeSnap = liveSnap();
+      const control = {
+        tag: ctrl.tagName.toLowerCase(),
+        type: (ctrl.getAttribute('type') || '').toLowerCase() || null,
+        hint: clip(ctrl.getAttribute('placeholder') || ctrl.getAttribute('aria-label') || ctrl.getAttribute('name') || ctrl.id || '', 40) || null,
+      };
+      let keyword = entry.keyword || null;
+      let restore = null;
+      let origSelectIdx = null;
+      try {
+        if (ctrl.tagName === 'SELECT') {
+          const idx = typeof entry.optionIdx === 'number' ? entry.optionIdx : (ctrl.selectedIndex === 1 ? 0 : 1);
+          origSelectIdx = ctrl.selectedIndex;
+          ctrl.selectedIndex = idx;
+          keyword = ctrl.options[idx] ? clip(ctrl.options[idx].textContent, 20) : null;
+          ctrl.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          keyword = entry.keyword || pickKeyword();
+          const proto = ctrl.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+          const setVal = (v) => { try { if (setter) setter.call(ctrl, v); else ctrl.value = v; } catch (_) { ctrl.value = v; } };
+          // 直接 fill 在 React/Vue 受控组件上可能不触发监听：原生 setter + 补派发 input/change
+          setVal(keyword);
+          restore = () => { try { if (document.contains(ctrl)) { setVal(''); ctrl.dispatchEvent(new Event('input', { bubbles: true })); ctrl.dispatchEvent(new Event('change', { bubbles: true })); } } catch (_) { /* 忽略 */ } };
+          try { ctrl.focus(); } catch (_) { /* 忽略 */ }
+          ctrl.dispatchEvent(new Event('input', { bubbles: true }));
+          ctrl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } catch (err) {
+        return attempt(entries, i + 1, Object.assign({}, prep, { lastError: err && err.message }));
+      }
+
+      // 播报普遍是异步的（防抖 140ms + 节流 500ms，见 light-novel-library 的 announceResults）：
+      // 固定等待 400ms 再快照会把「还没播」误判成「播报失效」。因此改成轮询——
+      // 结果变了且已播报就立刻收尾；结果变了但还没播，继续等到 deadline 给节流留时间。
+      const started = Date.now();
+      const deadline = () => started + settleMs + 1200;
+      const tick = () => {
+        const afterSnap = liveSnap();
+        const after = { liveRegionCount: liveEls().length, liveText: clip(liveText()), itemCount: countItems() };
+        const resultChanged = after.itemCount !== before.itemCount;
+        const announced = resultChanged && after.liveRegionCount ? announcedBetween(beforeSnap, afterSnap) : null;
+        const elapsed = Date.now() - started;
+        if (!resultChanged) {
+          if (elapsed < settleMs + 400) return setTimeout(tick, 150);
+          // 这次取值没改变结果集：还原后换下一个候选，绝不据此判缺陷
+          if (restore) restore();
+          if (origSelectIdx !== null && document.contains(ctrl)) {
+            try { ctrl.selectedIndex = origSelectIdx; ctrl.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) { /* 忽略 */ }
+          }
+          // 等上一次取值残留的播报/重渲染落定（应用侧节流常到 500ms），否则下一次 attempt 会把
+          // 上一次的迟到播报当成本次已播报（假阳性）。
+          return setTimeout(() => attempt(entries, i + 1, prep), 600);
+        }
+        if (announced !== true && Date.now() < deadline()) return setTimeout(tick, 150);
+        let applicable = true, liveAnnounced = null, reason = null;
+        if (!after.liveRegionCount) {
+          liveAnnounced = null; // 没做播报 ≠ 播报失效；另作 P2 信号
+        } else {
+          liveAnnounced = announced;
+        }
+        if (restore) restore();
+        resolve({
+          applicable, triggered: true, reason, hasLiveRegion: after.liveRegionCount > 0, resultChanged,
+          before: { liveText: before.liveText, itemCount: before.itemCount },
+          after: { liveText: after.liveText, itemCount: after.itemCount },
+          liveAnnounced, control, keyword, prep: Object.assign({}, prep, { tried: i + 1, waitedMs: Date.now() - started }),
+        });
+      };
+      setTimeout(tick, settleMs);
+    };
+
+    // 列表为空 → 依次点「清空筛选 / 其他页签」，直到列表有内容（最多 4 次，每次留出渲染时间）
+    const tryContent = (cands, i, done) => {
+      if (measureList().count >= 2 || i >= cands.length) return done();
+      const el = cands[i];
+      if (!el || !document.contains(el) || !visible(el)) return tryContent(cands, i + 1, done);
+      try { el.click(); } catch (_) { /* 忽略 */ }
+      setTimeout(() => tryContent(cands, i + 1, done), 420);
+    };
+
+    const withContent = (prep) => {
+      if (measureList().count >= 2) return attempt(buildAttempts(), 0, prep);
+      tryContent(contentCands(), 0, () => {
+        if (!findCtrl()) return notApplicable('筛选结果区为空且切不到有内容的视图（不适用）', { prep });
+        attempt(buildAttempts(), 0, Object.assign({}, prep, { viewSwitched: true }));
+      });
+    };
+
+    const tryExpand = (cands, i, done) => {
+      if (i >= cands.length) return done(false);
+      const el = cands[i];
+      if (!document.contains(el) || !visible(el)) return tryExpand(cands, i + 1, done);
+      try { el.click(); } catch (_) { /* 忽略 */ }
+      setTimeout(() => {
+        if (findCtrl()) return done(true);
+        tryExpand(cands, i + 1, done);
+      }, 350);
+    };
+
+    const ctrl0 = findCtrl();
+    if (ctrl0) return withContent({ expanded: false, viewSwitched: false });
+    tryExpand(expandCands(), 0, (expanded) => {
+      if (findCtrl()) return withContent({ expanded, viewSwitched: false });
+      notApplicable('页面无可见筛选/搜索控件（展开筛选面板后仍无，不适用）');
+    });
   });
 }
 
