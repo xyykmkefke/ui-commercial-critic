@@ -441,7 +441,8 @@ function collectDomMetrics() {
     contentTop: (() => {
       // 取「所有顶部条的最大 bottom」而不是某个容器：minebar / resultbar / bulkbar 这类
       // 自定义命名的条不在原来的 class 模糊匹配里，且 #grid 在空视图下高度不足会回退到 main。
-      const SEL = 'header, #minebar, .minebar, #searchbar, .searchbar, .resultbar, .bulkbar, .edition, .chips, .chips-row';
+      const SEL = 'header, #minebar, .minebar, #searchbar, .searchbar, .resultbar, .bulkbar, .edition, .chips, .chips-row,'
+        + ' .header-bar, .controls-row, .sync-line, .header-search, .filterbar, .toolbar-row';
       let maxB = 0, from = null;
       for (const el of document.querySelectorAll(SEL)) {
         const cs = getComputedStyle(el);
