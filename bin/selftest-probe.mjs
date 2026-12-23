@@ -93,6 +93,21 @@ const CASES = [
     html: shell('不折行', '<div class="pad"><button style="white-space:nowrap;padding:10px 14px;min-height:44px">回到搜索</button></div>'),
   },
   {
+    id: 'bad-modal-box', expect: ['N04-ModalBox'],
+    note: '浮层高度算错（模拟 100vh 用在移动端），面板底部超出可视区',
+    html: shell('浮层越界', '<div class="pad"><button id="op" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button></div><div id="panelB" role="dialog" aria-modal="true" style="display:none;position:fixed;left:0;right:0;top:100px;height:1200px;overflow-y:auto;background:#fff;border:1px solid #999;padding:16px"><button aria-label="关闭" style="min-height:44px;position:absolute;right:8px;top:8px">关闭</button><p>面板内容</p></div><script>(function(){document.getElementById("op").addEventListener("click",function(){document.getElementById("panelB").style.display="block";});document.addEventListener("keydown",function(e){if(e.key==="Escape")document.getElementById("panelB").style.display="none";});})();</script>'),
+  },
+  {
+    id: 'bad-modal-box', expect: ['N04-ModalBox'],
+    note: '浮层高度算错（模拟 100vh 用在移动端），面板底部超出可视区',
+    html: shell('浮层越界', '<div class="pad"><button id="op" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button></div><div id="panelB" role="dialog" aria-modal="true" style="display:none;position:fixed;left:0;right:0;top:100px;height:1200px;overflow-y:auto;background:#fff;border:1px solid #999;padding:16px"><button aria-label="关闭" style="min-height:44px;position:absolute;right:8px;top:8px">关闭</button><p>面板内容</p></div><script>(function(){document.getElementById("op").addEventListener("click",function(){document.getElementById("panelB").style.display="block";});document.addEventListener("keydown",function(e){if(e.key==="Escape")document.getElementById("panelB").style.display="none";});})();</script>'),
+  },
+  {
+    id: 'bad-mask-hit', expect: ['N06-MaskRisk'],
+    note: 'mask-image 容器内含可点元素（elementsFromPoint 抓不到，只能静态标记）—— galgame 菜单的真实成因',
+    html: shell('遮罩拦截点击', '<div style="display:flex;width:300px;-webkit-mask-image:linear-gradient(to right,#000 0,#000 45%,transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 45%,transparent 100%)"><button style="flex:0 0 100px;min-height:44px">左</button><button style="flex:0 0 100px;min-height:44px">中</button><button style="flex:0 0 100px;min-height:44px">右</button></div>'),
+  },
+  {
     id: 'bad-scroll-lock', expect: ['N05-ScrollLock'],
     note: '浮层关闭后没撤销 body overflow:hidden（页面滑不动的经典成因）',
     html: shell('滚动锁残留', '<div class="pad"><button id="openM" type="button" aria-haspopup="dialog" style="min-height:44px">打开面板</button><div id="panelM" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:20px;background:#fff;border:1px solid #999;padding:16px"><p>面板内容</p><button id="closeM" type="button" aria-label="关闭" style="min-height:44px">关闭</button></div></div><script>(function(){var o=document.getElementById("openM"),m=document.getElementById("panelM"),c=document.getElementById("closeM");o.addEventListener("click",function(){m.style.display="block";document.body.style.overflow="hidden";});c.addEventListener("click",function(){m.style.display="none";});})();</script>'),

@@ -435,6 +435,26 @@ function collectDomMetrics() {
     viewportHeight: vh,
     percent: vh ? +((topBottom / vh) * 100).toFixed(1) : 0,
     over30Percent: vh ? topBottom / vh > 0.3 : false,
+    // v5.6：交叉校验「主内容起点」。上面的 heightPx 靠 class 匹配（header/nav/filter/toolbar…），
+    // 自定义命名的条（minebar / bulkbar / 榜单头）会被漏掉 —— bangumi 的 minebar 69px
+    // 因此不算进顶栏，探针报 20% 而真实内容起点是 34.6%。这里直接量内容区第一个块的 top。
+    contentTop: (() => {
+      // 取「所有顶部条的最大 bottom」而不是某个容器：minebar / resultbar / bulkbar 这类
+      // 自定义命名的条不在原来的 class 模糊匹配里，且 #grid 在空视图下高度不足会回退到 main。
+      const SEL = 'header, #minebar, .minebar, #searchbar, .searchbar, .resultbar, .bulkbar, .edition, .chips, .chips-row,'
+        + ' .header-bar, .controls-row, .sync-line, .header-search, .filterbar, .toolbar-row';
+      let maxB = 0, from = null;
+      for (const el of document.querySelectorAll(SEL)) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 8 || r.bottom <= 0) continue;
+        if (r.height > vh * 0.6) continue;      // 排除整页容器
+        if (r.bottom > maxB) { maxB = r.bottom; from = (el.id || String(el.className || el.tagName)).split(/\s+/)[0].slice(0, 16); }
+      }
+      if (!maxB) return null;
+      return { px: Math.round(maxB), percent: vh ? +((maxB / vh) * 100).toFixed(1) : 0, from };
+    })(),
     navWrapped: (() => {
       const nav = document.querySelector('nav, header');
       if (!nav) return false;
@@ -725,7 +745,19 @@ function collectDeepGeometry() {
     if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) continue;
     const hits = document.elementsFromPoint(cx, cy);
     const top = hits[0];
-    if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+    if (!top) {
+      // v5.6：中心点命不中任何元素 —— mask / clip-path / pointer-events 把这块点击区挖掉了。
+      // 之前这里是 `if (top && ...)`，top 为假就直接跳过，所以 galgame 菜单被 mask-image
+      // 吃掉点击时探针一声不响（5 个入口点不到，全靠人工 elementFromPoint 才发现）。
+      occludedTargets.push({
+        selector: pathOf(el),
+        text: (el.textContent || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 24),
+        reason: 'no-hit',
+        note: '中心点命不中任何元素（mask/clip-path/pointer-events 挖掉了点击区）',
+      });
+      continue;
+    }
+    if (top !== el && !el.contains(top) && !top.contains(el)) {
       // v5.1：固定/吸顶 chrome（底栏、页头）覆盖滚动内容中心时，若滚动即可让目标露出，
       // 不算物理遮挡（WCAG 2.4.11 的「可滚动到达」）；尝试滚动到视口中心后复测。
       const isFixedChrome = (node) => {
@@ -888,7 +920,21 @@ function collectDeepGeometry() {
     }
   }
 
-  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy, verticalReach: { viewportH: +vvh.toFixed(1), fixedOffscreen, clippedOffscreen } };
+  // v5.6：mask / clip-path 容器内含可点元素 → 点击可能被挖空。
+  // 实测结论：elementsFromPoint 不参与 mask 的命中计算（mask 只在真实点击派发时生效），
+  // 所以没法用几何判据精确判定；只能把这批容器标出来让人工复核。
+  // 真实事故：galgame 窄屏菜单用 mask-image 做右缘渐隐，后 5 个入口点不到。
+  const maskRisk = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const cs = getComputedStyle(el);
+    const maskVal = cs.maskImage && cs.maskImage !== 'none' ? cs.maskImage : (cs.webkitMaskImage && cs.webkitMaskImage !== 'none' ? cs.webkitMaskImage : '');
+    const clipVal = cs.clipPath && cs.clipPath !== 'none' ? cs.clipPath : '';
+    if (!maskVal && !clipVal) continue;
+    const n = el.querySelectorAll('button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])').length;
+    if (n > 0) maskRisk.push({ selector: pathOf(el), kind: maskVal ? 'mask' : 'clip-path', value: String(maskVal || clipVal).slice(0, 48), interactive: n });
+  }
+
+  return { occludedTargets, scrollRemediableOcclusions, unhandledTextOverflow, wrappedControls, alignmentEntropy, maskRisk, verticalReach: { viewportH: +vvh.toFixed(1), fixedOffscreen, clippedOffscreen } };
 }
 
 /** 基于有效背景合成计算 APCA，按字号/字重给出 Lc 阈值。 */
@@ -2084,6 +2130,41 @@ async function measureFocusReturn(page, opts = {}) {
         return { kind: 'none' };
       });
 
+      // v5.6：浮层本体是否越界。ln 的关闭按钮点不到，根因是面板 max-height 用了 100vh
+      // （真机 844，可见 650），面板底部到 834，内部滚到底仍有 162px 在屏幕外。
+      // 这条必须在「浮层打开态」量 —— 首页默认态的 verticalReach 看不到它。
+      out.modalBox = await page.evaluate(() => {
+        const vv = window.visualViewport;
+        const vh = vv ? vv.height : window.innerHeight;
+        const vis = (el) => {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 10 && r.height > 10;
+        };
+        const SEL = '[role="dialog"], dialog[open], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="drawer"], [class*="sheet"]';
+        const out = [];
+        for (const el of document.querySelectorAll(SEL)) {
+          // 排除页面根节点：galgame 的滚动锁给 body 挂了 sheet-open 类，
+          // [class*="sheet"] 会命中 body 本身，高度等于整页（实测 44112px）→ 假报"浮层越界"。
+          if (el === document.body || el === document.documentElement) continue;
+          if (!vis(el)) continue;
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          // 注意：不能按「高度超过视口」来排除 —— ln 的真实缺陷就是面板 824px vs 视口 650。
+          // 只排除页面根节点即可（body 的高度就是整页，几十万像素）。
+          if (r.bottom <= vh + 1) continue;
+          out.push({
+            selector: (el.id ? '#' + el.id : String(el.className || el.tagName).slice(0, 24)),
+            bottom: +r.bottom.toFixed(1),
+            viewportH: +vh.toFixed(1),
+            overflowPx: +(r.bottom - vh).toFixed(1),
+            scrollable: /(auto|scroll)/.test(cs.overflowY),
+          });
+        }
+        return out;
+      });
+
       await page.keyboard.press('Escape');
       await page.waitForTimeout(closeWait);
       let stillOpen = (await overlayState()).count > base.count;
@@ -3025,6 +3106,10 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   if (p.cls && p.cls.abnormal) v.push({ level: 'P0', code: 'A05', issue: `CLS=${p.cls.value} 超过 0.05 阈值` });
   if (d.overflow && d.overflow.horizontalOverflow) v.push({ level: 'P0', code: 'G03/H04', issue: `横向溢出 ${d.overflow.scrollWidth}px > ${d.overflow.innerWidth}px` });
   if (d.topControlArea && d.topControlArea.over30Percent) v.push({ level: 'P0', code: '红线A', issue: `顶部控制区占视口 ${d.topControlArea.percent}% (>30%)` });
+  // v5.6：内容起点交叉校验 —— class 匹配会漏掉自定义命名的顶部条，用它兜底
+  else if (d.topControlArea && d.topControlArea.contentTop && d.topControlArea.contentTop.percent > 30) {
+    v.push({ level: 'P0', code: '红线A', issue: `主内容起点在 ${d.topControlArea.contentTop.percent}%（${d.topControlArea.contentTop.px}px，>30%）—— 自定义顶部条未被 class 统计，真实顶栏比 ${d.topControlArea.percent}% 更高` });
+  }
   if (d.topControlArea && d.topControlArea.navWrapped) v.push({ level: 'P1', code: '红线A', issue: '导航发生文字折行' });
   if (d.touchTargets && d.touchTargets.under44 > 0) v.push({ level: 'P1', code: 'H01', issue: `${d.touchTargets.under44} 个触控热区 <44×44px` });
   if (d.nativeControls && (d.nativeControls.nativeSelect > 0 || d.nativeControls.nativeCheckbox > 0)) v.push({ level: 'P1', code: 'H03', issue: `未重绘原生控件: select=${d.nativeControls.nativeSelect}, checkbox=${d.nativeControls.nativeCheckbox}` });
@@ -3109,6 +3194,24 @@ function buildVerdicts(primary, offline, longTaskP50 = null) {
   const fr = primary.focusReturn || {};
   if (fr.applicable && fr.returned === false) {
     v.push({ level: 'P2', code: 'N03-Focus', issue: `浮层关闭后焦点未归还触发元素「${fr.trigger || '?'}」，落在 ${fr.activeAfter || '未知'}（键盘用户需重新 Tab 找回）` });
+  }
+  // v5.6：浮层本体越界（只在浮层打开态可测）—— 面板底部超出可视区，底部按钮永远够不着
+  if (Array.isArray(fr.modalBox) && fr.modalBox.length > 0) {
+    const worst = fr.modalBox.slice().sort((a, b) => b.overflowPx - a.overflowPx)[0];
+    v.push({
+      level: 'P1', code: 'N04-ModalBox',
+      issue: `浮层「${worst.selector}」底部超出可视区 ${worst.overflowPx}px（面板 ${worst.bottom}px / 可视 ${worst.viewportH}px）—— 底部按钮点不到`,
+      samples: fr.modalBox.slice(0, 3).map((x) => `${x.selector} 超出 ${x.overflowPx}px`),
+    });
+  }
+  // v5.6：mask / clip-path 风险信号（见 collectDeepGeometry 里的说明：几何判据检测不到）
+  if (primary.deep && primary.deep.maskRisk && primary.deep.maskRisk.length > 0) {
+    const worst = primary.deep.maskRisk[0];
+    v.push({
+      level: 'P2', code: 'N06-MaskRisk',
+      issue: `${primary.deep.maskRisk.length} 个容器用 ${worst.kind} 裁剪且内含可点元素（${worst.interactive} 个）—— 透明区的按钮点不到，需人工核对`,
+      samples: primary.deep.maskRisk.slice(0, 3).map((x) => `${x.selector} ${x.kind}(${x.interactive})`),
+    });
   }
   // v5.6：滚动锁残留 —— 浮层关闭后 body 的 overflowY 仍停在 hidden，页面再也滑不动
   if (fr.lockBefore && fr.lockAfter && fr.lockBefore.body !== 'hidden' && fr.lockAfter.body === 'hidden') {
